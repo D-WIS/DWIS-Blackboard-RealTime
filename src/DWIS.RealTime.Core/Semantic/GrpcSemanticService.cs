@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography.X509Certificates;
 using DWIS.Blackboard.Contracts.Grpc;
 using DWIS.RealTime.Core.Adapters;
 using Google.Protobuf.WellKnownTypes;
@@ -18,12 +19,29 @@ public sealed class GrpcSemanticService : ISemanticService, IDisposable
     private readonly Blackboard.Contracts.Grpc.Semantic.SemanticClient _client;
     private readonly TimeSpan _deadline;
 
-    /// <summary>Opens a channel to the service (<c>http://</c>: HTTP/2 without TLS in the lab profile).</summary>
-    public GrpcSemanticService(string address, TimeSpan deadline)
+    /// <summary>
+    /// Opens a channel to the service: <c>http://</c> is HTTP/2 without TLS (the lab profile, D-50); <c>https://</c> is
+    /// TLS, and with the deployment certificate given it is mutual TLS with that certificate presented as the client's
+    /// (Appendix E.3). The service's certificate is accepted when it chains to a trusted authority or when it is the
+    /// deployment certificate itself (E.2: one certificate for the whole deployment).
+    /// </summary>
+    public GrpcSemanticService(string address, TimeSpan deadline, X509Certificate2? clientCertificate = null)
     {
-        _channel = GrpcChannel.ForAddress(address);
+        _channel = clientCertificate is null ? GrpcChannel.ForAddress(address) : GrpcChannel.ForAddress(address, new GrpcChannelOptions { HttpHandler = MutualTlsHandler(clientCertificate) });
         _client = new Blackboard.Contracts.Grpc.Semantic.SemanticClient(_channel);
         _deadline = deadline;
+    }
+
+    /// <summary>The HTTP handler of mutual TLS with the deployment certificate.</summary>
+    public static SocketsHttpHandler MutualTlsHandler(X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        var handler = new SocketsHttpHandler();
+        handler.SslOptions.ClientCertificates = [certificate];
+        handler.SslOptions.RemoteCertificateValidationCallback = (_, remote, _, errors) =>
+            errors == System.Net.Security.SslPolicyErrors.None
+            || (remote is not null && string.Equals(remote.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256), certificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256), StringComparison.OrdinalIgnoreCase));
+        return handler;
     }
 
     private CallOptions Options(CancellationToken cancellationToken) => new(deadline: DateTime.UtcNow + _deadline, cancellationToken: cancellationToken);

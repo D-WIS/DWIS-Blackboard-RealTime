@@ -1,5 +1,7 @@
+using System.Security.Cryptography.X509Certificates;
 using DWIS.RealTime.Core;
 using DWIS.RealTime.Core.Hub;
+using DWIS.RealTime.Core.Security;
 using DWIS.RealTime.Core.Semantic;
 using DWIS.RealTime.Hub;
 using DWIS.RealTime.OpcFoundation;
@@ -12,11 +14,16 @@ namespace DWIS.RealTime.Host;
 /// <summary>The settings of the host that are not Core's: where the OPC UA stack keeps its certificate stores.</summary>
 public sealed class HostSettings
 {
-    /// <summary>The PKI root folder of the OPC UA stack (application certificate, trusted, issuers, rejected); empty for the stack's default.</summary>
+    /// <summary>The PKI root folder of the OPC UA stack (application certificate, trusted, issuers, rejected, trustedUser, issuerUser); empty for the stack's default.</summary>
     public string PkiRoot { get; set; } = "";
 }
 
-/// <summary>Starts the OPC UA server, then Core over its adapter and the gRPC client of the semantic service; stops both in the reverse order.</summary>
+/// <summary>
+/// Starts the OPC UA server with the security profile, then Core over its adapter and the gRPC client of the semantic
+/// service; stops both in the reverse order. The production profile loads the deployment certificate and the users
+/// file first and refuses to start, with the reason, when either is missing or the certificate does not fit this host
+/// (specification section 7, decisions D-60, D-66, D-67).
+/// </summary>
 public sealed class RealTimeService : IHostedService, IAsyncDisposable
 {
     private readonly RealTimeOptions _options;
@@ -25,6 +32,7 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
     private ServerHost? _server;
     private GrpcSemanticService? _semantic;
     private RealTimeCore? _core;
+    private X509Certificate2? _certificate;
 
     /// <summary>Creates the service from the configuration.</summary>
     public RealTimeService(IOptions<RealTimeOptions> options, IOptions<HostSettings> host, ILoggerFactory loggers)
@@ -37,9 +45,29 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
     /// <inheritdoc />
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        _server = await ServerHost.StartAsync(_options.EndpointUrl, string.IsNullOrWhiteSpace(_host.PkiRoot) ? null : _host.PkiRoot, _loggers, cancellationToken).ConfigureAwait(false);
+        var profile = _options.SecurityProfile;
+        UserFile? users = null;
+        if (profile == SecurityProfile.Production)
+        {
+            _certificate = _options.Certificate.Load();
+            users = UserFile.Load(_options.Users.File);
+        }
+        else if (_options.Certificate.IsSet)
+        {
+            // The lab profile does not need the certificate, but presents it to the semantic service when it is there (an https address).
+            _certificate = _options.Certificate.Load();
+        }
+        var settings = new ServerSettings
+        {
+            EndpointUrl = _options.EndpointUrl,
+            PkiRoot = string.IsNullOrWhiteSpace(_host.PkiRoot) ? null : _host.PkiRoot,
+            Profile = profile,
+            Certificate = profile == SecurityProfile.Production ? _certificate : null,
+            Users = users,
+        };
+        _server = await ServerHost.StartAsync(settings, _loggers, cancellationToken).ConfigureAwait(false);
         var adapter = _server.NodeManager;
-        _semantic = new GrpcSemanticService(_options.SemanticAddress, TimeSpan.FromSeconds(Math.Max(1, _options.DeadlineSeconds)));
+        _semantic = new GrpcSemanticService(_options.SemanticAddress, TimeSpan.FromSeconds(Math.Max(1, _options.DeadlineSeconds)), _certificate);
         // The hub role (section 6, D-63) when a hub URL is set: the SignalR client, the adapter's codec, and the adapter's word on client writes.
         IHubConnection? hub = _options.Hub.Enabled ? new SignalRHubConnection(_options.Hub.Url, _loggers) : null;
         _core = new RealTimeCore(adapter, adapter, adapter, _semantic, _options, _loggers, adapter, hub);
@@ -77,5 +105,7 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
             await _server.DisposeAsync().ConfigureAwait(false);
             _server = null;
         }
+        _certificate?.Dispose();
+        _certificate = null;
     }
 }

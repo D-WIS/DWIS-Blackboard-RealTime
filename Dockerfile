@@ -13,8 +13,11 @@ RUN dotnet publish src/DWIS.RealTime.Host/DWIS.RealTime.Host.csproj -c Release -
 FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app .
-# The OPC UA stack keeps its application certificate and its trust stores here (the lab profile accepts any
-# client certificate; the production profile of milestone 5 mounts a prepared store).
+# The OPC UA stack keeps its trust stores here (trusted, issuer, rejected, trustedUser, issuerUser) and, in the lab
+# profile, its self-signed application certificate. The production profile, the default (specification 7, Appendix E),
+# takes the deployment certificate from the PEM files named by DWIS__RealTime__Certificate__File and __KeyFile and
+# the users from DWIS__RealTime__Users__File (/config/users.json); without them it refuses to start and says so.
+# DWIS_PROFILE=lab runs without security (a None endpoint, anonymous users), as the Tests stack does.
 RUN mkdir -p /app/pki && chown -R app:app /app/pki
 ENV DWIS__RealTime__PkiRoot=/app/pki \
     DWIS__RealTime__EndpointUrl=opc.tcp://localhost:48030 \
