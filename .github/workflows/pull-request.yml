@@ -52,8 +52,9 @@ jobs:
       - name: Start the image and check that it serves OPC UA
         # Without a semantic service: the process must come up, serve its endpoint and keep retrying the service
         # (R-RT-2). Docker opens the published port at once, so the check waits for the server's own log lines.
+        # The lab profile (DWIS_PROFILE=lab): the production one, the default, needs a mounted certificate (D-66).
         run: |
-          docker run -d --name realtime -p 48030:48030 digiwells/dwis.blackboard.realtime:pr-${{ github.run_number }}
+          docker run -d --name realtime -p 48030:48030 -e DWIS_PROFILE=lab digiwells/dwis.blackboard.realtime:pr-${{ github.run_number }}
           for i in $(seq 1 90); do
             if docker logs realtime 2>&1 | grep -q "OPC UA server started"; then echo "server up after ${i} s"; break; fi
             sleep 1
