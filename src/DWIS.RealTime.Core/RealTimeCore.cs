@@ -24,6 +24,7 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
     private readonly ILogger _logger;
     private readonly HashSet<SessionId> _sessions = [];
     private readonly Dictionary<SessionId, string> _identities = [];
+    private readonly SecurityProfile _profile;
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _stopping = new();
     private Task? _rebuild;
@@ -40,6 +41,7 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
         _methods = methods;
         _semantic = semantic ?? new UnavailableSemanticService();
         _options = options ?? new RealTimeOptions();
+        _profile = _options.SecurityProfile;
         _logger = loggers?.CreateLogger<RealTimeCore>() ?? NullLogger<RealTimeCore>.Instance;
         Live = new LiveManifests();
         Injector = new Injector(_addressSpace, _semantic, Live, loggers?.CreateLogger<Injector>());
@@ -239,7 +241,11 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
     /// <inheritdoc />
     public bool MayWrite(string provider, SessionId session)
     {
-        var allowed = Bindings.Allows(provider, CallerOf(session), _options.SecurityProfile);
+        if (_profile == SecurityProfile.Lab)
+        {
+            return true; // the lab allows everything: no lookup on the write path (R-RT-7)
+        }
+        var allowed = Bindings.Allows(provider, CallerOf(session), _profile);
         if (!allowed)
         {
             Log.WriteRefused(_logger, session.Value, CallerOf(session), provider);
