@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using DWIS.Blackboard.Configuration.Security;
 using DWIS.RealTime.Core.Security;
 
 namespace DWIS.RealTime.OpcFoundation;

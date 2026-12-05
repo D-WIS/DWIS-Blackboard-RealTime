@@ -1,13 +1,14 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using DWIS.Blackboard.Configuration.Security;
 using DWIS.RealTime.Core.Security;
 
 namespace DWIS.RealTime.Core.Tests;
 
 /// <summary>
-/// The stack-independent pieces of the security profiles (specification section 7, M5.7): the profile name (D-69),
-/// the users file and its password hashes (D-67), the deployment certificate's files (D-68) and whether a certificate
-/// fits this host (D-60).
+/// The stack-independent pieces of the security profiles (specification section 7, M5.7): the users file and its
+/// password hashes (D-67) and whether a certificate fits this host (D-60). The profile name (D-69) and the certificate's
+/// files (D-68) are the Configuration package's since M6.3 and tested there (note 79).
 /// </summary>
 public sealed class SecurityTests : IDisposable
 {
@@ -21,25 +22,6 @@ public sealed class SecurityTests : IDisposable
     public void Dispose()
     {
         try { Directory.Delete(_folder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-    }
-
-    [Theory]
-    [InlineData(null, SecurityProfile.Production)]
-    [InlineData("", SecurityProfile.Production)]
-    [InlineData("production", SecurityProfile.Production)]
-    [InlineData("Lab", SecurityProfile.Lab)]
-    [InlineData(" lab ", SecurityProfile.Lab)]
-    public void The_profile_name_is_production_unless_it_says_lab(string? name, SecurityProfile expected)
-    {
-        SecurityProfiles.Parse(name).Should().Be(expected);
-    }
-
-    [Fact]
-    public void An_unknown_profile_name_is_refused()
-    {
-        var parse = () => SecurityProfiles.Parse("staging");
-
-        parse.Should().Throw<ArgumentException>().WithMessage("*staging*production*lab*");
     }
 
     [Fact]
@@ -102,35 +84,6 @@ public sealed class SecurityTests : IDisposable
         loaded.HasPrivateKey.Should().BeTrue();
         loaded.Thumbprint.Should().Be(made.Thumbprint);
         CertificateFit.ApplicationUri(loaded).Should().Be("urn:d-wis:blackboard:realtime");
-    }
-
-    [Fact]
-    public void The_deployment_certificate_loads_from_an_encrypted_key_with_its_password_file()
-    {
-        using var made = MakeCertificate("rig-host", "urn:d-wis:blackboard:realtime");
-        var certificateFile = Path.Combine(_folder, "enc.crt");
-        var keyFile = Path.Combine(_folder, "enc.key");
-        var passwordFile = Path.Combine(_folder, "enc.pass");
-        File.WriteAllText(certificateFile, made.ExportCertificatePem());
-        File.WriteAllText(keyFile, made.GetRSAPrivateKey()!.ExportEncryptedPkcs8PrivateKeyPem("key-secret", new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 1000)));
-        File.WriteAllText(passwordFile, "key-secret\n");
-        var options = new CertificateOptions { File = certificateFile, KeyFile = keyFile, KeyPasswordFile = passwordFile };
-
-        using var loaded = options.Load();
-
-        loaded.HasPrivateKey.Should().BeTrue();
-        loaded.Thumbprint.Should().Be(made.Thumbprint);
-    }
-
-    [Fact]
-    public void A_missing_certificate_is_refused_with_the_reason()
-    {
-        new CertificateOptions().Invoking(o => o.Load()).Should().Throw<InvalidOperationException>().WithMessage("*RealTime:Certificate:File*KeyFile*");
-        new CertificateOptions { File = Path.Combine(_folder, "no.crt"), KeyFile = Path.Combine(_folder, "no.key") }.Invoking(o => o.Load()).Should().Throw<InvalidOperationException>().WithMessage("*no.crt*does not exist*");
-        using var made = MakeCertificate("rig-host", "urn:d-wis:blackboard:realtime");
-        using var other = MakeCertificate("rig-host", "urn:d-wis:blackboard:realtime");
-        var mismatched = new CertificateOptions { File = WritePem(made, "a").File, KeyFile = WritePem(other, "b").KeyFile };
-        mismatched.Invoking(o => o.Load()).Should().Throw<InvalidOperationException>().WithMessage("*could not be read*");
     }
 
     [Fact]

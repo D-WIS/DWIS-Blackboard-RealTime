@@ -4,7 +4,7 @@
 
 using DWIS.Blackboard.Configuration;
 using DWIS.RealTime.Core;
-using DWIS.RealTime.Core.Security;
+using DWIS.Blackboard.Configuration.Security;
 using DWIS.RealTime.Host;
 using DWIS.RealTime.OpcFoundation;
 using Microsoft.Extensions.Configuration;

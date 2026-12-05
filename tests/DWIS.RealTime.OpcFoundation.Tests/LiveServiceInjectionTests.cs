@@ -84,7 +84,7 @@ public sealed class LiveServiceInjectionTests : IClassFixture<ServerFixture>
         finally
         {
             // Leave the service as found, so that a failed run does not fail the next one.
-            await semantic.RemoveAsync(new ManifestRef { Provider = "RoundTrip", Name = "round-trip-signals" }, CancellationToken.None);
+            await semantic.RemoveAsync(new RemoveRequest { Provider = "RoundTrip", Name = "round-trip-signals" }, CancellationToken.None);
             await session.CloseAsync(CancellationToken.None);
         }
     }

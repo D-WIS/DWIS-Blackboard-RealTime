@@ -35,6 +35,9 @@ public sealed partial class Injector : IDisposable
     /// <summary>The origin of a manifest injected here (what the provenance graph records).</summary>
     public const string LocalOrigin = "local";
 
+    /// <summary>No caller: the rebuild, a peer's manifest from the hub (its origin says so), a test.</summary>
+    public const string NoCaller = "";
+
     /// <summary>Raised when a manifest went live through this process (not when identical content was live already): its JSON and its origin. The hub role sends the local ones on.</summary>
     public event Action<string, string>? ManifestLive;
 
@@ -42,10 +45,13 @@ public sealed partial class Injector : IDisposable
     /// Inject (or update: the same path, the service replaces a live id) a manifest from its JSON: prepare, create
     /// the nodes, commit; the variables of a previous version that the new one lacks go after the commit.
     /// </summary>
-    public Task<Outcome> InjectAsync(string manifestJson, CancellationToken cancellationToken = default) => InjectAsync(manifestJson, LocalOrigin, cancellationToken);
+    public Task<Outcome> InjectAsync(string manifestJson, CancellationToken cancellationToken = default) => InjectAsync(manifestJson, LocalOrigin, NoCaller, cancellationToken);
 
-    /// <summary>Inject with an origin other than local: <c>hub:{group}:{sender}</c> for a peer's manifest (R-HUB-3).</summary>
-    public async Task<Outcome> InjectAsync(string manifestJson, string origin, CancellationToken cancellationToken)
+    /// <summary>Inject with an origin other than local: <c>hub:{group}:{sender}</c> for a peer's manifest (R-HUB-3), which carries no caller.</summary>
+    public Task<Outcome> InjectAsync(string manifestJson, string origin, CancellationToken cancellationToken) => InjectAsync(manifestJson, origin, NoCaller, cancellationToken);
+
+    /// <summary>Inject with an origin and the caller: the identity of the session that asked (T-SEC-3, D-82), which the service checks against the providers file in production.</summary>
+    public async Task<Outcome> InjectAsync(string manifestJson, string origin, string caller, CancellationToken cancellationToken)
     {
         var (manifest, key) = ManifestKey.Parse(manifestJson);
         if (manifest is null || key is null)
@@ -61,7 +67,7 @@ public sealed partial class Injector : IDisposable
             PrepareResult prepared;
             try
             {
-                prepared = await _semantic.PrepareAsync(new PrepareRequest { ManifestJson = manifestJson, Origin = origin }, cancellationToken).ConfigureAwait(false);
+                prepared = await _semantic.PrepareAsync(new PrepareRequest { ManifestJson = manifestJson, Origin = origin, Caller = caller }, cancellationToken).ConfigureAwait(false);
             }
             catch (SemanticException e)
             {
@@ -124,8 +130,11 @@ public sealed partial class Injector : IDisposable
         }
     }
 
-    /// <summary>Remove a manifest from its JSON (the <c>Delete</c> method): the service first, then the nodes.</summary>
-    public async Task<Outcome> DeleteAsync(string manifestJson, CancellationToken cancellationToken = default)
+    /// <summary>Remove a manifest from its JSON (the <c>Delete</c> method) with no caller: the service first, then the nodes.</summary>
+    public Task<Outcome> DeleteAsync(string manifestJson, CancellationToken cancellationToken = default) => DeleteAsync(manifestJson, NoCaller, cancellationToken);
+
+    /// <summary>Remove a manifest from its JSON (the <c>Delete</c> method) as the caller: the service first, then the nodes.</summary>
+    public async Task<Outcome> DeleteAsync(string manifestJson, string caller, CancellationToken cancellationToken)
     {
         var (manifest, key) = ManifestKey.Parse(manifestJson);
         if (manifest is null || key is null)
@@ -140,7 +149,7 @@ public sealed partial class Injector : IDisposable
             bool removed;
             try
             {
-                removed = await _semantic.RemoveAsync(key.ToRef(), cancellationToken).ConfigureAwait(false);
+                removed = await _semantic.RemoveAsync(key.ToRemoveRequest(caller), cancellationToken).ConfigureAwait(false);
             }
             catch (SemanticException e)
             {

@@ -1,3 +1,4 @@
+using DWIS.Blackboard.Configuration.Security;
 using DWIS.RealTime.Core.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
