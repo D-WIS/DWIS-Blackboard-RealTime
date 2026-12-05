@@ -52,6 +52,9 @@ public sealed record ManifestKey(string Provider, string Name)
     /// <summary>The reference of the contract.</summary>
     public ManifestRef ToRef() => new() { Provider = Provider, Name = Name };
 
+    /// <summary>The removal request of the contract: the id and who asks (D-82).</summary>
+    public RemoveRequest ToRemoveRequest(string caller) => new() { Provider = Provider, Name = Name, Caller = caller };
+
     /// <summary>The name made safe for a path.</summary>
     public static string Slug(string name)
     {

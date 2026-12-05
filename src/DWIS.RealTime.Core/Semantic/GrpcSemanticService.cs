@@ -59,8 +59,8 @@ public sealed class GrpcSemanticService : ISemanticService, IDisposable
         Call(() => _client.AbortManifestAsync(manifest, Options(cancellationToken)).ResponseAsync, "AbortManifest");
 
     /// <inheritdoc />
-    public async Task<bool> RemoveAsync(ManifestRef manifest, CancellationToken cancellationToken) =>
-        (await Call(() => _client.RemoveManifestAsync(manifest, Options(cancellationToken)).ResponseAsync, "RemoveManifest").ConfigureAwait(false)).Removed;
+    public async Task<bool> RemoveAsync(RemoveRequest request, CancellationToken cancellationToken) =>
+        (await Call(() => _client.RemoveManifestAsync(request, Options(cancellationToken)).ResponseAsync, "RemoveManifest").ConfigureAwait(false)).Removed;
 
     /// <inheritdoc />
     public Task<ManifestList> ListAsync(CancellationToken cancellationToken) =>
@@ -128,6 +128,7 @@ public sealed class GrpcSemanticService : ISemanticService, IDisposable
     {
         StatusCode.InvalidArgument => MethodStatus.BadInvalidArgument,
         StatusCode.NotFound => MethodStatus.BadInvalidArgument,
+        StatusCode.PermissionDenied => MethodStatus.BadUserAccessDenied,
         StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Cancelled or StatusCode.FailedPrecondition or StatusCode.ResourceExhausted => MethodStatus.BadCommunicationError,
         _ => MethodStatus.BadInternalError,
     };

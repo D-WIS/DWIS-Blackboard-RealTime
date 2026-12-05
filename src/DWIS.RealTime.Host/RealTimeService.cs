@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using DWIS.Blackboard.Configuration.Security;
 using DWIS.RealTime.Core;
 using DWIS.RealTime.Core.Hub;
 using DWIS.RealTime.Core.Security;
@@ -22,7 +23,7 @@ public sealed class HostSettings
 /// Starts the OPC UA server with the security profile, then Core over its adapter and the gRPC client of the semantic
 /// service; stops both in the reverse order. The production profile loads the deployment certificate and the users
 /// file first and refuses to start, with the reason, when either is missing or the certificate does not fit this host
-/// (specification section 7, decisions D-60, D-66, D-67).
+/// (specification section 7, decisions D-60, D-66, D-67); it reads the providers file too (T-SEC-3, D-82).
 /// </summary>
 public sealed class RealTimeService : IHostedService, IAsyncDisposable
 {
@@ -33,6 +34,8 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
     private GrpcSemanticService? _semantic;
     private RealTimeCore? _core;
     private X509Certificate2? _certificate;
+    private const string CertificateSection = RealTimeOptions.Section + ":Certificate";
+    private const string ProvidersSection = RealTimeOptions.Section + ":Providers";
 
     /// <summary>Creates the service from the configuration.</summary>
     public RealTimeService(IOptions<RealTimeOptions> options, IOptions<HostSettings> host, ILoggerFactory loggers)
@@ -47,15 +50,17 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
     {
         var profile = _options.SecurityProfile;
         UserFile? users = null;
+        var bindings = ProviderBindings.Empty;
         if (profile == SecurityProfile.Production)
         {
-            _certificate = _options.Certificate.Load();
+            _certificate = _options.Certificate.Load(CertificateSection);
             users = UserFile.Load(_options.Users.File);
+            bindings = ProviderBindings.Load(_options.Providers.File, ProvidersSection);
         }
         else if (_options.Certificate.IsSet)
         {
             // The lab profile does not need the certificate, but presents it to the semantic service when it is there (an https address).
-            _certificate = _options.Certificate.Load();
+            _certificate = _options.Certificate.Load(CertificateSection);
         }
         var settings = new ServerSettings
         {
@@ -70,9 +75,10 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
         _semantic = new GrpcSemanticService(_options.SemanticAddress, TimeSpan.FromSeconds(Math.Max(1, _options.DeadlineSeconds)), _certificate);
         // The hub role (section 6, D-63) when a hub URL is set: the SignalR client, the adapter's codec, and the adapter's word on client writes.
         IHubConnection? hub = _options.Hub.Enabled ? new SignalRHubConnection(_options.Hub.Url, _loggers) : null;
-        _core = new RealTimeCore(adapter, adapter, adapter, _semantic, _options, _loggers, adapter, hub);
+        _core = new RealTimeCore(adapter, adapter, adapter, _semantic, _options, _loggers, adapter, hub, bindings);
         _server.Server.SessionEvents = _core;
         adapter.ValueEvents = _core.Hub is null ? null : _core;
+        adapter.WriteAuthorizer = _core;
         await _core.StartAsync(cancellationToken).ConfigureAwait(false);
     }
 

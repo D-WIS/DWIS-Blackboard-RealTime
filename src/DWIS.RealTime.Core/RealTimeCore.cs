@@ -1,4 +1,5 @@
 using DWIS.RealTime.Core.Adapters;
+using DWIS.Blackboard.Configuration.Security;
 using DWIS.RealTime.Core.Hub;
 using DWIS.RealTime.Core.Injection;
 using DWIS.RealTime.Core.Queries;
@@ -14,7 +15,7 @@ namespace DWIS.RealTime.Core;
 /// rebuilds the address space from the service at start-up and once more after it (R-RT-6, D-52), keeps one watch
 /// stream open for the query diffs (D-53), keeps the diagnostics, and hears about sessions.
 /// </summary>
-public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncDisposable
+public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncDisposable, IWriteAuthorizer
 {
     private readonly IAddressSpace _addressSpace;
     private readonly IMethodHost _methods;
@@ -22,6 +23,8 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
     private readonly RealTimeOptions _options;
     private readonly ILogger _logger;
     private readonly HashSet<SessionId> _sessions = [];
+    private readonly Dictionary<SessionId, string> _identities = [];
+    private readonly SecurityProfile _profile;
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _stopping = new();
     private Task? _rebuild;
@@ -31,12 +34,14 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
     /// Creates the core over one adapter (its three interfaces may be one object, as the OPC Foundation adapter is) and the
     /// semantic service. The hub role runs when the options name a hub and the adapter's codec and a hub connection are given (D-63).
     /// </summary>
-    public RealTimeCore(IAddressSpace addressSpace, IMethodHost methods, IQueryNodes queryNodes, ISemanticService? semantic = null, RealTimeOptions? options = null, ILoggerFactory? loggers = null, IReplicationCodec? codec = null, IHubConnection? hub = null)
+    public RealTimeCore(IAddressSpace addressSpace, IMethodHost methods, IQueryNodes queryNodes, ISemanticService? semantic = null, RealTimeOptions? options = null, ILoggerFactory? loggers = null, IReplicationCodec? codec = null, IHubConnection? hub = null, ProviderBindings? bindings = null)
     {
         _addressSpace = addressSpace;
+        Bindings = bindings ?? ProviderBindings.Empty;
         _methods = methods;
         _semantic = semantic ?? new UnavailableSemanticService();
         _options = options ?? new RealTimeOptions();
+        _profile = _options.SecurityProfile;
         _logger = loggers?.CreateLogger<RealTimeCore>() ?? NullLogger<RealTimeCore>.Instance;
         Live = new LiveManifests();
         Injector = new Injector(_addressSpace, _semantic, Live, loggers?.CreateLogger<Injector>());
@@ -49,6 +54,9 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
 
     /// <summary>The settings in force.</summary>
     public RealTimeOptions Options => _options;
+
+    /// <summary>The providers file in force (T-SEC-3, D-82): empty when none was given, which in production lets nobody write and in the lab everybody.</summary>
+    public ProviderBindings Bindings { get; }
 
     /// <summary>The manifests live in the service with the nodes this process created for them.</summary>
     public LiveManifests Live { get; }
@@ -169,12 +177,12 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
             case DDHubMethods.Inject:
             case DDHubMethods.Update:
             {
-                var outcome = Injector.InjectAsync(input[0], token).GetAwaiter().GetResult();
+                var outcome = Injector.InjectAsync(input[0], Injector.LocalOrigin, CallerOf(session), token).GetAwaiter().GetResult();
                 return outcome.Status == MethodStatus.Good ? MethodResult.Good(outcome.ResultJson) : MethodResult.Fail(outcome.Status);
             }
             case DDHubMethods.Delete:
             {
-                var outcome = Injector.DeleteAsync(input[0], token).GetAwaiter().GetResult();
+                var outcome = Injector.DeleteAsync(input[0], CallerOf(session), token).GetAwaiter().GetResult();
                 return outcome.Status == MethodStatus.Good ? MethodResult.Good(outcome.Removed) : MethodResult.Fail(outcome.Status);
             }
             case DDHubMethods.ResolveQuery:
@@ -218,10 +226,38 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
     }
 
     /// <inheritdoc />
+    public void SessionActivated(SessionId session, string identity)
+    {
+        lock (_gate) { _identities[session] = identity ?? ""; }
+        Log.SessionActivated(_logger, session.Value, identity ?? "");
+    }
+
+    /// <summary>The identity a session was activated with (T-SEC-3, D-82), or empty for a session the stack never activated: the caller of its manifest calls.</summary>
+    public string CallerOf(SessionId session)
+    {
+        lock (_gate) { return _identities.GetValueOrDefault(session, ""); }
+    }
+
+    /// <inheritdoc />
+    public bool MayWrite(string provider, SessionId session)
+    {
+        if (_profile == SecurityProfile.Lab)
+        {
+            return true; // the lab allows everything: no lookup on the write path (R-RT-7)
+        }
+        var allowed = Bindings.Allows(provider, CallerOf(session), _profile);
+        if (!allowed)
+        {
+            Log.WriteRefused(_logger, session.Value, CallerOf(session), provider);
+        }
+        return allowed;
+    }
+
+    /// <inheritdoc />
     public void SessionClosed(SessionId session)
     {
         bool known;
-        lock (_gate) { known = _sessions.Remove(session); }
+        lock (_gate) { known = _sessions.Remove(session); _identities.Remove(session); }
         Log.SessionClosed(_logger, session.Value, known);
         // The stack calls this on its own thread while closing the session; the release goes on without it.
         _ = Queries.SessionClosedAsync(session, _stopping.Token);
@@ -249,5 +285,11 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
 
         [LoggerMessage(Level = LogLevel.Debug, Message = "Session {Session} closed (known: {Known})")]
         public static partial void SessionClosed(ILogger logger, string session, bool known);
+
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Session {Session} activated as {Identity}")]
+        public static partial void SessionActivated(ILogger logger, string session, string identity);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Session {Session} ({Identity}) may not write the variables of provider {Provider}: not bound in the providers file (T-SEC-3)")]
+        public static partial void WriteRefused(ILogger logger, string session, string identity, string provider);
     }
 }

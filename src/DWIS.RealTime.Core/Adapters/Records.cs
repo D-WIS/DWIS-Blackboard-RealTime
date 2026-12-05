@@ -50,6 +50,9 @@ public enum MethodStatus
 
     /// <summary>Something failed in the process itself; the log has the reason.</summary>
     BadInternalError,
+
+    /// <summary>The caller is not bound to the manifest's provider in the production profile (T-SEC-3, decision D-82): the stack answers <c>BadUserAccessDenied</c>.</summary>
+    BadUserAccessDenied,
 }
 
 /// <summary>The outcome of a method call: a status and, when good, the output values in the order of the method's declaration.</summary>

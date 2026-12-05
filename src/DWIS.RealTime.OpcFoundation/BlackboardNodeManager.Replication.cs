@@ -17,6 +17,9 @@ public sealed partial class BlackboardNodeManager : IReplicationCodec
     /// <summary>Where client writes go (Core); null while no hub role runs.</summary>
     public IValueEvents? ValueEvents { get; set; }
 
+    /// <summary>Who says whether a session may write a provider's variables (Core, T-SEC-3); null means everything is allowed (the tests without Core).</summary>
+    public IWriteAuthorizer? WriteAuthorizer { get; set; }
+
     /// <inheritdoc />
     public ReplicationBatch Encode(IReadOnlyList<ReplicatedValue> values)
     {
@@ -79,11 +82,19 @@ public sealed partial class BlackboardNodeManager : IReplicationCodec
         return result;
     }
 
-    /// <summary>The write handler of a provided variable: a client's write is reported to Core before the stack stores it.</summary>
-    private ServiceResult OnClientWrite(string provider, string variableId, ref object value, ref DateTime timestamp)
+    /// <summary>
+    /// The write handler of a provided variable and of its validity boolean: the session's right to write the provider is
+    /// checked first (<c>BadUserAccessDenied</c> when it has none, T-SEC-3), then a write to the variable itself is reported
+    /// to Core before the stack stores it.
+    /// </summary>
+    private ServiceResult OnClientWrite(ISystemContext context, string provider, string variableId, bool validity, ref object value, ref DateTime timestamp)
     {
+        if (WriteAuthorizer is { } authorizer && !authorizer.MayWrite(provider, SessionOf(context)))
+        {
+            return new ServiceResult(StatusCodes.BadUserAccessDenied, $"This session may not write the variables of provider '{provider}' (T-SEC-3).");
+        }
         var events = ValueEvents;
-        if (events is not null)
+        if (events is not null && !validity)
         {
             var sourceTimestamp = timestamp == DateTime.MinValue ? DateTime.UtcNow : timestamp;
             events.ValueWritten(provider, variableId, value, sourceTimestamp);

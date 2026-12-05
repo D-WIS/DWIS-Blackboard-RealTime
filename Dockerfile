@@ -16,7 +16,8 @@ COPY --from=build /app .
 # The OPC UA stack keeps its trust stores here (trusted, issuer, rejected, trustedUser, issuerUser) and, in the lab
 # profile, its self-signed application certificate. The production profile, the default (specification 7, Appendix E),
 # takes the deployment certificate from the PEM files named by DWIS__RealTime__Certificate__File and __KeyFile and
-# the users from DWIS__RealTime__Users__File (/config/users.json); without them it refuses to start and says so.
+# the users from DWIS__RealTime__Users__File (/config/users.json) and the providers file from
+# DWIS__RealTime__Providers__File (/config/providers.json, T-SEC-3); without them it refuses to start and says so.
 # DWIS_PROFILE=lab runs without security (a None endpoint, anonymous users), as the Tests stack does.
 RUN mkdir -p /app/pki && chown -R app:app /app/pki
 ENV DWIS__RealTime__PkiRoot=/app/pki \
