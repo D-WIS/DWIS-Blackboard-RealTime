@@ -56,6 +56,9 @@ public sealed class FakeSemanticService : ISemanticService
     /// <summary>When true, prepare refuses the manifest as invalid.</summary>
     public bool RefusePrepare { get; set; }
 
+    /// <summary>When set, every prepare waits for this to complete (a slow service, for the tests of what runs meanwhile).</summary>
+    public TaskCompletionSource? HoldPrepare { get; set; }
+
     /// <summary>The owners of a query by its id.</summary>
     public IReadOnlyDictionary<int, HashSet<string>> Owners => _owners;
 
@@ -72,9 +75,13 @@ public sealed class FakeSemanticService : ISemanticService
     }
 
     /// <inheritdoc />
-    public Task<PrepareResult> PrepareAsync(PrepareRequest request, CancellationToken cancellationToken)
+    public async Task<PrepareResult> PrepareAsync(PrepareRequest request, CancellationToken cancellationToken)
     {
         Check("prepare");
+        if (HoldPrepare is { } hold)
+        {
+            await hold.Task.WaitAsync(cancellationToken);
+        }
         if (RefusePrepare)
         {
             throw new SemanticException(MethodStatus.BadInvalidArgument, "prepare: refused");
@@ -90,7 +97,7 @@ public sealed class FakeSemanticService : ISemanticService
         }
         var result = new PrepareResult { Manifest = key.ToRef(), Accepted = true, ReportJson = "{}", ContentHash = hash, AlreadyLive = alreadyLive };
         result.Variables.AddRange(VariablesOf(manifest));
-        return Task.FromResult(result);
+        return result;
     }
 
     /// <inheritdoc />

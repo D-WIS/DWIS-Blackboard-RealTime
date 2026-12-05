@@ -17,6 +17,7 @@ public sealed partial class SignalRHubConnection : IHubConnection
 {
     private readonly HubConnection _connection;
     private readonly ILogger _logger;
+    private IHubListener? _listener;
 
     /// <summary>Creates the connection to the hub at a base URL (the route <c>/dwishub</c> is appended); nothing connects until <see cref="StartAsync"/>.</summary>
     public SignalRHubConnection(string hubUrl, ILoggerFactory? loggers = null)
@@ -35,12 +36,28 @@ public sealed partial class SignalRHubConnection : IHubConnection
     public async Task StartAsync(IHubListener listener, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(listener);
-        _connection.On<RealTimeDataDTO>(HubNames.SendSignals, dto => Guard(() => listener.SignalsReceivedAsync(ToSignals(dto), CancellationToken.None)));
-        _connection.On<ManifestFileDTO>(HubNames.SendManifest, dto => Guard(() => listener.ManifestsReceivedAsync(ToManifests(dto), CancellationToken.None)));
-        _connection.On<int>(HubNames.ConnectionInfo, listener.ConnectionCountChanged);
-        _connection.Reconnected += _ => Guard(() => listener.ReconnectedAsync(CancellationToken.None));
-        _connection.Closed += e => { Log.Closed(_logger, e?.Message ?? "closed"); return Task.CompletedTask; };
-        await _connection.StartAsync(cancellationToken).ConfigureAwait(false);
+        if (_listener is null)
+        {
+            // The handlers are registered once; a later start (after the connection closed for good) only reconnects.
+            _listener = listener;
+            _connection.On<RealTimeDataDTO>(HubNames.SendSignals, dto => Guard(() => listener.SignalsReceivedAsync(ToSignals(dto), CancellationToken.None)));
+            _connection.On<ManifestFileDTO>(HubNames.SendManifest, dto => Guard(() => listener.ManifestsReceivedAsync(ToManifests(dto), CancellationToken.None)));
+            _connection.On<int>(HubNames.ConnectionInfo, listener.ConnectionCountChanged);
+            _connection.Reconnected += _ => Guard(() => listener.ReconnectedAsync(CancellationToken.None));
+            _connection.Closed += e =>
+            {
+                // After the automatic reconnection gave up (four tries over 30 s), or when the hub closed the connection:
+                // the listener runs its connect loop again, since the role would stay dead otherwise (M6.14, note 61).
+                var reason = e?.Message ?? "closed";
+                Log.Closed(_logger, reason);
+                listener.ConnectionClosed(reason);
+                return Task.CompletedTask;
+            };
+        }
+        if (_connection.State == HubConnectionState.Disconnected)
+        {
+            await _connection.StartAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <inheritdoc />
