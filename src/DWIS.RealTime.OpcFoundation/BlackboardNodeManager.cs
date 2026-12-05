@@ -21,6 +21,8 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
     private readonly ILogger _logger;
     private readonly string _endpointUrl;
     private readonly ushort _namespaceIndex;
+    private readonly Lock _namespaceGate = new();
+    private readonly Dictionary<string, ushort> _claimed = new(StringComparer.Ordinal);
     private readonly HashSet<ushort> _claimedIndexes = [];
     private readonly List<string> _claimedUris = [];
     private readonly Dictionary<string, MethodHandler> _handlers = [];
@@ -41,6 +43,7 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
         _namespaceIndex = NamespaceIndexes[0];
         _claimedIndexes.Add(_namespaceIndex);
         _claimedUris.Add(Naming.ServerNamespace);
+        _claimed[Naming.ServerNamespace] = _namespaceIndex;
     }
 
     /// <summary>The namespace index the server gave <see cref="Naming.ServerNamespace"/> (clients look it up by name, D-56).</summary>
@@ -223,19 +226,29 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
     /// Registers a namespace URI in the server-wide table and makes this manager the one that answers for it, at
     /// runtime: the per-provider namespaces of 3.1 come with the manifests, after the manager was built. Ported from
     /// the old server (<c>DWISNodeManager.ClaimNamespace</c>), which found that the master node manager's routing
-    /// table is taken once, so the explicit registration is needed.
+    /// table is taken once, so the explicit registration is needed. Under a gate of its own, never under the node
+    /// manager's lock: the registration of a new provider's namespaces costs tens of milliseconds, and every write of
+    /// the server waits for that lock (M6.14, note 67: p99 37 to 80 ms on a burst of new providers before).
     /// </summary>
     private ushort ClaimNamespace(string uri)
     {
-        var index = Server.NamespaceUris.GetIndexOrAppend(uri);
-        if (_claimedIndexes.Add(index))
+        lock (_namespaceGate)
         {
-            _claimedUris.Add(uri);
-            SetNamespaces([.. _claimedUris]);
-            SetNamespaceIndexes([.. _claimedIndexes]);
-            Server.NodeManager.RegisterNamespaceManager(uri, this);
+            if (_claimed.TryGetValue(uri, out var known))
+            {
+                return known;
+            }
+            var index = Server.NamespaceUris.GetIndexOrAppend(uri);
+            _claimed[uri] = index;
+            if (_claimedIndexes.Add(index))
+            {
+                _claimedUris.Add(uri);
+                SetNamespaces([.. _claimedUris]);
+                SetNamespaceIndexes([.. _claimedIndexes]);
+                Server.NodeManager.RegisterNamespaceManager(uri, this);
+            }
+            return index;
         }
-        return index;
     }
 
     // IAddressSpace
@@ -243,13 +256,14 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
     /// <inheritdoc />
     public void CreateProviderFolder(string provider)
     {
+        // The namespace is claimed before the lock is taken (note 67).
+        var index = ClaimNamespace(Naming.ProviderNamespace(provider));
         lock (Lock)
         {
             if (_providerFolders.ContainsKey(provider))
             {
                 return;
             }
-            var index = ClaimNamespace(Naming.ProviderNamespace(provider));
             _providerFolders[provider] = CreateFolder(_providers!, provider, index);
         }
         Log.ProviderCreated(_logger, provider);
@@ -276,16 +290,20 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
     /// <inheritdoc />
     public NodeAddress CreateVariable(string provider, VariableSpec spec)
     {
+        // Both namespaces of the provider are claimed before the lock is taken (note 67); a known one costs a lookup.
+        var folderIndex = ClaimNamespace(Naming.ProviderNamespace(provider));
+        var index = ClaimNamespace(Naming.VariablesNamespace(provider));
+        var folderCreated = false;
         lock (Lock)
         {
             if (!_providerFolders.TryGetValue(provider, out var folder))
             {
-                CreateProviderFolder(provider);
-                folder = _providerFolders[provider];
+                folder = CreateFolder(_providers!, provider, folderIndex);
+                _providerFolders[provider] = folder;
+                folderCreated = true;
             }
             if (!_variables.ContainsKey((provider, spec.VariableId)))
             {
-                var index = ClaimNamespace(Naming.VariablesNamespace(provider));
                 var variable = NewVariable(folder, index, Naming.VariableNodeId(provider, spec.VariableId), spec.VariableId, DataTypeOf(spec.DataType), spec.Rank, spec.Dimensions, InitialValue(spec));
                 var validity = NewVariable(folder, index, Naming.VariableNodeId(provider, spec.ValidityVariableId), spec.ValidityVariableId, DataTypeIds.Boolean, 0, [], false);
                 // A client's write is told to Core for the hub role (D-63); Core's own writes go through WriteValue and raise nothing.
@@ -293,8 +311,12 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
                 variable.OnWriteValue = (ISystemContext _, NodeState _, NumericRange _, QualifiedName _, ref object value, ref StatusCode _, ref DateTime timestamp) => OnClientWrite(provider, variableId, ref value, ref timestamp);
                 _variables[(provider, spec.VariableId)] = (variable, validity);
             }
-            return AddressFor(provider, spec.VariableId);
         }
+        if (folderCreated)
+        {
+            Log.ProviderCreated(_logger, provider);
+        }
+        return AddressFor(provider, spec.VariableId);
     }
 
     private BaseDataVariableState NewVariable(NodeState parent, ushort index, string nodeId, string browseName, NodeId dataType, int rank, IReadOnlyList<int> dimensions, object? value)

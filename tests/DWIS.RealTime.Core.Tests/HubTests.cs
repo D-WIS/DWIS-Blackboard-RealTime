@@ -47,7 +47,7 @@ public sealed class HubTests : IAsyncDisposable
 
     private static async Task Eventually(Func<bool> condition, string because)
     {
-        for (var i = 0; i < 300 && !condition(); i++)
+        for (var i = 0; i < 600 && !condition(); i++)
         {
             await Task.Delay(10, TestContext.Current.CancellationToken);
         }
@@ -138,6 +138,7 @@ public sealed class HubTests : IAsyncDisposable
 
         _double.Call(DDHubMethods.Inject, new SessionId("s"), Rig).Status.Should().Be(MethodStatus.Good);
         await _hub.PeerSendsAsync(new HubManifests(peer, [Manifest("Peer", "Peer signals", "ROP")]));
+        await Eventually(() => _core.Hub!.ManifestsReceived == 1, "the peer's manifest is injected on the worker");
         var (_, manifests) = await _core.Hub!.FlushAsync(TestContext.Current.CancellationToken);
 
         manifests.Should().Be(1, "the local manifest only");
@@ -167,6 +168,60 @@ public sealed class HubTests : IAsyncDisposable
 
         _hub.Registrations.Should().HaveCount(2);
         _core.Hub.CanWrite.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_peers_manifest_is_injected_on_a_worker_and_the_values_keep_flowing_meanwhile()
+    {
+        // Note 60: the hub client handles one message at a time; an injection takes seconds with the inference.
+        await StartAsync();
+        _double.Call(DDHubMethods.Inject, new SessionId("s"), Rig).Status.Should().Be(MethodStatus.Good);
+        var peer = Guid.NewGuid();
+        var t = new DateTime(2026, 12, 5, 10, 0, 0, DateTimeKind.Utc);
+        _semantic.HoldPrepare = new TaskCompletionSource();
+
+        await _hub.PeerSendsAsync(new HubManifests(peer, [Manifest("Peer", "Peer signals", "ROP")]));
+        await _hub.PeerSendsAsync(new HubSignals(peer, new FakeCodec().Encode(
+        [
+            new ReplicatedValue("http://ddhub.no/Acme/Variables/", "Acme.SPP", ReplicatedValue.ValueAttribute, 42.0, t),
+            new ReplicatedValue("http://ddhub.no/Peer/Variables/", "Peer.ROP", ReplicatedValue.ValueAttribute, 12.0, t),
+        ])));
+
+        _double.Variables[("Acme", "SPP")].Value.Should().Be(42.0, "the batch is applied while the peer's manifest is still being prepared");
+        _core.Hub!.ManifestsReceived.Should().Be(0, "the service holds the prepare");
+        _core.Hub.ValuesDropped.Should().Be(1, "the value of the manifest not yet live is dropped and counted");
+        _double.Variables.Keys.Should().NotContain(("Peer", "ROP"));
+
+        _semantic.HoldPrepare.SetResult();
+        await Eventually(() => _core.Hub.ManifestsReceived == 1, "the worker finishes the injection once the service answers");
+        _double.Variables.Keys.Should().Contain(("Peer", "ROP"));
+        _semantic.Origins["Peer/peer-signals"].Should().Be($"hub:rig-7:{peer}");
+    }
+
+    [Fact]
+    public async Task A_connection_that_closed_for_good_is_made_again_with_a_back_off_and_the_group_registered_again()
+    {
+        // Note 61: the automatic reconnection gives up after four tries; the role connects anew.
+        await StartAsync();
+        _core.Hub!.Connections.Should().Be(1);
+        _hub.Down = true;
+
+        _hub.Close("the hub went away for longer than the automatic reconnection waits");
+
+        _core.Hub.Connected.Should().BeFalse();
+        _core.Hub.CanWrite.Should().BeFalse("nothing is sent until the group is registered again");
+        _core.ValueWritten("Acme", "SPP", 1.0, DateTime.UtcNow);
+        (await _core.Hub.FlushAsync(TestContext.Current.CancellationToken)).Values.Should().Be(0);
+        await Eventually(() => _hub.StartAttempts >= 2, "the role tries again after the retry delay");
+        _core.Hub.Connected.Should().BeFalse("the hub is still down");
+
+        _hub.Down = false;
+        await Eventually(() => _core.Hub.Connected, "the role connects again when the hub is back (the second try waits twice the retry delay)");
+        _core.Hub.Connections.Should().Be(2);
+        _hub.Registrations.Should().HaveCount(2, "the group is registered again");
+        _core.Hub.CanWrite.Should().BeTrue();
+        _core.ValueWritten("Acme", "SPP", 2.0, DateTime.UtcNow);
+        await Eventually(() => _hub.SignalsSent.Count >= 1, "the send loop runs again");
     }
 
     [Fact]

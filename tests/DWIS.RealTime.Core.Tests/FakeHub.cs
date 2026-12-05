@@ -27,12 +27,16 @@ public sealed class FakeHubConnection : IHubConnection
     /// <summary>True once Core started the connection.</summary>
     public bool Started { get; private set; }
 
+    /// <summary>How many times Core tried to start the connection, the failed tries included.</summary>
+    public int StartAttempts { get; private set; }
+
     /// <summary>When set, <see cref="StartAsync"/> throws (the hub is down).</summary>
     public bool Down { get; set; }
 
     /// <inheritdoc />
     public Task StartAsync(IHubListener listener, CancellationToken cancellationToken)
     {
+        StartAttempts++;
         if (Down)
         {
             throw new InvalidOperationException("hub down");
@@ -77,6 +81,9 @@ public sealed class FakeHubConnection : IHubConnection
 
     /// <summary>The connection came back.</summary>
     public Task ReconnectAsync() => _listener!.ReconnectedAsync(CancellationToken.None);
+
+    /// <summary>The connection closed for good (the automatic reconnection gave up).</summary>
+    public void Close(string reason) => _listener!.ConnectionClosed(reason);
 
     /// <inheritdoc />
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

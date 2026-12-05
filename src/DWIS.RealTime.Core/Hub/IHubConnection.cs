@@ -10,7 +10,11 @@ namespace DWIS.RealTime.Core.Hub;
 /// </summary>
 public interface IHubConnection : IAsyncDisposable
 {
-    /// <summary>Connects to the hub (with automatic reconnection) and routes what the hub sends to the listener.</summary>
+    /// <summary>
+    /// Connects to the hub (with automatic reconnection for short drops) and routes what the hub sends to the listener.
+    /// Called again, with the same listener, after the connection closed for good (<see cref="IHubListener.ConnectionClosed"/>):
+    /// the implementation connects anew without registering its handlers twice (M6.14, note 61).
+    /// </summary>
     Task StartAsync(IHubListener listener, CancellationToken cancellationToken);
 
     /// <summary>Registers to a group with its password; true when this process may write to the group.</summary>
@@ -35,7 +39,7 @@ public interface IHubListener
     /// <summary>A peer's values (the old <c>SendSignals</c> message).</summary>
     Task SignalsReceivedAsync(HubSignals signals, CancellationToken cancellationToken);
 
-    /// <summary>A peer's manifests (the old <c>SendManifest</c> message).</summary>
+    /// <summary>A peer's manifests (the old <c>SendManifest</c> message). Returns once they are queued: the injection runs on a worker of the listener's, so that the values keep flowing (M6.14, note 60).</summary>
     Task ManifestsReceivedAsync(HubManifests manifests, CancellationToken cancellationToken);
 
     /// <summary>The group's connection count changed (the old <c>ConnectionInfo</c> message).</summary>
@@ -43,6 +47,9 @@ public interface IHubListener
 
     /// <summary>The connection came back after a drop: the member registers to its group again.</summary>
     Task ReconnectedAsync(CancellationToken cancellationToken);
+
+    /// <summary>The connection closed for good (the automatic reconnection gave up, or the hub closed it): the member connects again from scratch, with a back-off (M6.14, note 61).</summary>
+    void ConnectionClosed(string reason);
 }
 
 /// <summary>A batch of values on the hub: who sent it, and the wire fields.</summary>
