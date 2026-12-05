@@ -19,7 +19,7 @@ public sealed class UnavailableSemanticService : ISemanticService
     public Task AbortAsync(ManifestRef manifest, CancellationToken cancellationToken) => throw Down();
 
     /// <inheritdoc />
-    public Task<bool> RemoveAsync(ManifestRef manifest, CancellationToken cancellationToken) => throw Down();
+    public Task<bool> RemoveAsync(RemoveRequest request, CancellationToken cancellationToken) => throw Down();
 
     /// <inheritdoc />
     public Task<ManifestList> ListAsync(CancellationToken cancellationToken) => throw Down();

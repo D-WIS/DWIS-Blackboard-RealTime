@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text;
 using DWIS.RealTime.Core.Adapters;
+using DWIS.Blackboard.Configuration.Security;
 using DWIS.RealTime.Core.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -59,6 +60,9 @@ public sealed partial class BlackboardServer : StandardServer
         server.SessionManager.SessionClosing += (session, _) => SessionEvents?.SessionClosed(new SessionId(session.Id.ToString()));
     }
 
+    /// <summary>The identity of an anonymous session in the lab, as Core and the service see it (D-82).</summary>
+    public const string AnonymousIdentity = "anonymous";
+
     /// <summary>
     /// The user check at session activation. A refused token answers <c>BadUserAccessDenied</c> (a wrong name or
     /// password) or <c>BadIdentityTokenRejected</c> (a certificate the user stores do not trust, or a token the
@@ -74,6 +78,7 @@ public sealed partial class BlackboardServer : StandardServer
                 {
                     args.Identity = new UserIdentity(token);
                     Log.UserAccepted(_logger, session.Id, token.UserName, "user name");
+                    SessionEvents?.SessionActivated(new SessionId(session.Id.ToString()), token.UserName ?? "");
                 }
                 else
                 {
@@ -88,6 +93,7 @@ public sealed partial class BlackboardServer : StandardServer
                     _userCertificates!.ValidateAsync(certificate, CancellationToken.None).GetAwaiter().GetResult();
                     args.Identity = new UserIdentity(token);
                     Log.UserAccepted(_logger, session.Id, certificate.Subject, "certificate");
+                    SessionEvents?.SessionActivated(new SessionId(session.Id.ToString()), certificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, false));
                 }
                 catch (ServiceResultException e)
                 {
@@ -100,6 +106,7 @@ public sealed partial class BlackboardServer : StandardServer
                 if (_profile == SecurityProfile.Lab)
                 {
                     args.Identity = new UserIdentity(new AnonymousIdentityToken());
+                    SessionEvents?.SessionActivated(new SessionId(session.Id.ToString()), AnonymousIdentity);
                     return;
                 }
                 Log.UserRefused(_logger, session.Id, "", "anonymous");

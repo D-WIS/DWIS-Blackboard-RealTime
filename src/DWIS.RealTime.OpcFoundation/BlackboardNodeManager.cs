@@ -169,7 +169,7 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
     private ServiceResult OnCall(ISystemContext context, MethodState method, NodeId objectId, IList<object> inputArguments, IList<object> outputArguments)
     {
         var name = method.BrowseName.Name;
-        var session = new SessionId((context as ServerSystemContext)?.OperationContext?.SessionId?.ToString() ?? "");
+        var session = SessionOf(context);
         var input = inputArguments.Count == 0 ? []
             : inputArguments[0] switch
             {
@@ -188,6 +188,9 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
         }
         return ServiceResult.Good;
     }
+
+    /// <summary>The session behind a call or a write, as the stack names it; empty when the context carries none.</summary>
+    private static SessionId SessionOf(ISystemContext context) => new((context as ServerSystemContext)?.OperationContext?.SessionId?.ToString() ?? "");
 
     /// <summary>Runs the registered handler of a method as a call from a session would; the adapter contract tests use it.</summary>
     internal MethodResult Dispatch(string name, SessionId session, string[] input)
@@ -219,6 +222,7 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
         MethodStatus.BadNotSupported => StatusCodes.BadNotSupported,
         MethodStatus.BadInvalidArgument => StatusCodes.BadInvalidArgument,
         MethodStatus.BadCommunicationError => StatusCodes.BadCommunicationError,
+        MethodStatus.BadUserAccessDenied => StatusCodes.BadUserAccessDenied,
         _ => StatusCodes.BadInternalError,
     };
 
@@ -306,9 +310,11 @@ public sealed partial class BlackboardNodeManager : CustomNodeManager2, IAddress
             {
                 var variable = NewVariable(folder, index, Naming.VariableNodeId(provider, spec.VariableId), spec.VariableId, DataTypeOf(spec.DataType), spec.Rank, spec.Dimensions, InitialValue(spec));
                 var validity = NewVariable(folder, index, Naming.VariableNodeId(provider, spec.ValidityVariableId), spec.ValidityVariableId, DataTypeIds.Boolean, 0, [], false);
-                // A client's write is told to Core for the hub role (D-63); Core's own writes go through WriteValue and raise nothing.
+                // A client's write is checked against the providers file (T-SEC-3, D-82) and told to Core for the hub role (D-63);
+                // Core's own writes go through WriteValue and raise nothing. The validity boolean is checked the same way.
                 var variableId = spec.VariableId;
-                variable.OnWriteValue = (ISystemContext _, NodeState _, NumericRange _, QualifiedName _, ref object value, ref StatusCode _, ref DateTime timestamp) => OnClientWrite(provider, variableId, ref value, ref timestamp);
+                variable.OnWriteValue = (ISystemContext context, NodeState _, NumericRange _, QualifiedName _, ref object value, ref StatusCode _, ref DateTime timestamp) => OnClientWrite(context, provider, variableId, false, ref value, ref timestamp);
+                validity.OnWriteValue = (ISystemContext context, NodeState _, NumericRange _, QualifiedName _, ref object value, ref StatusCode _, ref DateTime timestamp) => OnClientWrite(context, provider, variableId, true, ref value, ref timestamp);
                 _variables[(provider, spec.VariableId)] = (variable, validity);
             }
         }

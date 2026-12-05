@@ -56,6 +56,12 @@ public sealed class FakeSemanticService : ISemanticService
     /// <summary>When true, prepare refuses the manifest as invalid.</summary>
     public bool RefusePrepare { get; set; }
 
+    /// <summary>The caller of the last prepare or remove of each manifest id (D-82).</summary>
+    public Dictionary<string, string> Callers { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Callers the service refuses with the permission status (the production check of T-SEC-3, as the service does it).</summary>
+    public HashSet<string> RefusedCallers { get; } = new(StringComparer.Ordinal);
+
     /// <summary>When set, every prepare waits for this to complete (a slow service, for the tests of what runs meanwhile).</summary>
     public TaskCompletionSource? HoldPrepare { get; set; }
 
@@ -88,6 +94,11 @@ public sealed class FakeSemanticService : ISemanticService
         }
         var manifest = ManifestJson.Parse(request.ManifestJson);
         var key = ManifestKey.Of(manifest) ?? throw new SemanticException(MethodStatus.BadInvalidArgument, "A manifest needs a provider name and a manifest name.");
+        Callers[key.Value] = request.Caller;
+        if (RefusedCallers.Contains(request.Caller))
+        {
+            throw new SemanticException(MethodStatus.BadUserAccessDenied, $"prepare: the caller '{request.Caller}' is not bound to the provider (PermissionDenied)");
+        }
         var hash = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(request.ManifestJson)));
         var alreadyLive = Live.TryGetValue(key.Value, out var live) && live.Hash == hash;
         Origins[key.Value] = request.Origin;
@@ -127,10 +138,16 @@ public sealed class FakeSemanticService : ISemanticService
     }
 
     /// <inheritdoc />
-    public Task<bool> RemoveAsync(ManifestRef manifest, CancellationToken cancellationToken)
+    public Task<bool> RemoveAsync(RemoveRequest request, CancellationToken cancellationToken)
     {
         Check("remove");
-        return Task.FromResult(Live.Remove(ManifestKey.Of(manifest).Value));
+        var key = ManifestKey.Of(new ManifestRef { Provider = request.Provider, Name = request.Name });
+        Callers[key.Value] = request.Caller;
+        if (RefusedCallers.Contains(request.Caller))
+        {
+            throw new SemanticException(MethodStatus.BadUserAccessDenied, $"remove: the caller '{request.Caller}' is not bound to the provider (PermissionDenied)");
+        }
+        return Task.FromResult(Live.Remove(key.Value));
     }
 
     /// <inheritdoc />

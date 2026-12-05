@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using DWIS.Blackboard.Configuration.Security;
+using DWIS.RealTime.Core;
 using DWIS.RealTime.Core.Adapters;
 using DWIS.RealTime.Core.Security;
 using Opc.Ua;
@@ -14,7 +16,8 @@ namespace DWIS.RealTime.OpcFoundation.Tests;
 /// profile offers no <c>None</c> endpoint and refuses an anonymous session, a wrong password and a client certificate
 /// it does not trust, and takes a listed user with the right password. T-SEC-5: the lab profile announces itself in
 /// the log and the server description. D-60: a deployment certificate that does not fit this host is refused with
-/// the reason in production, and a stored one is replaced in the lab.
+/// the reason in production, and a stored one is replaced in the lab. T-SEC-3 (D-82, M6.4): a user not bound to a
+/// provider in the providers file cannot write its variables.
 /// </summary>
 public sealed class SecurityProfileTests : IDisposable
 {
@@ -71,6 +74,48 @@ public sealed class SecurityProfileTests : IDisposable
         log.Lines.Should().Contain(l => l.Contains("activated for user provider-a", StringComparison.Ordinal));
         log.Lines.Should().Contain(l => l.Contains("refused for user provider-a", StringComparison.Ordinal));
         log.Lines.Should().NotContain(l => l.Contains(ServerHost.LabAnnouncement, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task T_SEC_3_a_user_not_bound_to_the_provider_cannot_write_its_variables_in_production()
+    {
+        var log = new LogCapture();
+        var (client, clientConfiguration) = await MakeClientAsync("client-writes");
+        using var deployment = DeploymentCertificate(_host);
+        var users = UserFile.Parse(UserFile.Write([new UserEntry("provider-a", PasswordHash.Make("s3cret", 1000)), new UserEntry("provider-b", PasswordHash.Make("0ther", 1000))]));
+        var bindings = ProviderBindings.Parse("""{ "providers": [ { "name": "Acme", "identities": [ "provider-a" ] } ] }""");
+        var pkiRoot = Path.Combine(_folder, "pki");
+        await TrustAsync(pkiRoot, client);
+        var endpointUrl = $"opc.tcp://localhost:{FreePort()}";
+        await using var server = await ServerHost.StartAsync(new ServerSettings { EndpointUrl = endpointUrl, PkiRoot = pkiRoot, Profile = SecurityProfile.Production, Certificate = deployment, Users = users }, log, TestContext.Current.CancellationToken);
+        var adapter = server.NodeManager;
+        await using var core = new RealTimeCore(adapter, adapter, adapter, options: new RealTimeOptions { EndpointUrl = endpointUrl, Profile = SecurityProfiles.ProductionName, RetrySeconds = 1 }, loggers: log, bindings: bindings);
+        server.Server.SessionEvents = core;
+        adapter.WriteAuthorizer = core;
+        adapter.CreateProviderFolder("Acme");
+        var address = adapter.CreateVariable("Acme", new VariableSpec("SPP", "double", 0, [], "0", "SPP_validitySignal"));
+
+        var secure = CoreClientUtils.SelectEndpoint(clientConfiguration, endpointUrl, useSecurity: true);
+        var configured = new ConfiguredEndpoint(null, secure, EndpointConfiguration.Create(clientConfiguration));
+        async Task<StatusCode> WriteAsAsync(string user, string password, string nodeId, object value)
+        {
+            using var session = await Session.Create(clientConfiguration, configured, false, user, 60_000, new UserIdentity(user, Encoding.UTF8.GetBytes(password)), null, TestContext.Current.CancellationToken);
+            var index = (ushort)session.NamespaceUris.GetIndex(address.NamespaceUri);
+            var write = new WriteValueCollection { new WriteValue { NodeId = new NodeId(nodeId, index), AttributeId = Attributes.Value, Value = new DataValue(new Variant(value)) } };
+            var response = await session.WriteAsync(null, write, TestContext.Current.CancellationToken);
+            await session.CloseAsync(TestContext.Current.CancellationToken);
+            return response.Results.Should().ContainSingle().Subject;
+        }
+
+        (await WriteAsAsync("provider-a", "s3cret", address.NodeId, 4.2)).Should().Be(StatusCodes.Good, "provider-a is bound to Acme");
+        adapter.ReadValue("Acme", "SPP")!.Value.Should().Be(4.2);
+        (await WriteAsAsync("provider-b", "0ther", address.NodeId, 9.9)).Should().Be(StatusCodes.BadUserAccessDenied, "provider-b is not bound to Acme");
+        adapter.ReadValue("Acme", "SPP")!.Value.Should().Be(4.2, "the refused write changed nothing");
+        (await WriteAsAsync("provider-b", "0ther", Naming.VariableNodeId("Acme", "SPP_validitySignal"), true)).Should().Be(StatusCodes.BadUserAccessDenied, "the validity boolean is checked the same way");
+        (await WriteAsAsync("provider-a", "s3cret", Naming.VariableNodeId("Acme", "SPP_validitySignal"), true)).Should().Be(StatusCodes.Good);
+
+        log.Lines.Should().Contain(l => l.Contains("activated for user provider-b", StringComparison.Ordinal));
+        log.Lines.Should().Contain(l => l.Contains("may not write the variables of provider Acme", StringComparison.Ordinal));
     }
 
     [Fact]

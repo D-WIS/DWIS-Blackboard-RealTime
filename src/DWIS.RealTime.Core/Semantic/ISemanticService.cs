@@ -18,8 +18,8 @@ public interface ISemanticService
     /// <summary>Drop a staged manifest.</summary>
     Task AbortAsync(ManifestRef manifest, CancellationToken cancellationToken);
 
-    /// <summary>Remove a live manifest; false when it was not live.</summary>
-    Task<bool> RemoveAsync(ManifestRef manifest, CancellationToken cancellationToken);
+    /// <summary>Remove a live manifest (the id and the caller, D-82); false when it was not live.</summary>
+    Task<bool> RemoveAsync(RemoveRequest request, CancellationToken cancellationToken);
 
     /// <summary>The live manifests with their variables and endpoints, for the rebuild (R-RT-6).</summary>
     Task<ManifestList> ListAsync(CancellationToken cancellationToken);

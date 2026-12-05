@@ -20,7 +20,7 @@ public sealed class NoOpcUaReferenceTests
     [Fact]
     public void The_adapter_interfaces_use_no_type_outside_core_and_the_runtime()
     {
-        var interfaces = new[] { typeof(IAddressSpace), typeof(IMethodHost), typeof(IQueryNodes), typeof(ISessionEvents) };
+        var interfaces = new[] { typeof(IAddressSpace), typeof(IMethodHost), typeof(IQueryNodes), typeof(ISessionEvents), typeof(IWriteAuthorizer) };
 
         foreach (var type in interfaces)
         {
@@ -35,6 +35,6 @@ public sealed class NoOpcUaReferenceTests
             }
             type.GetMethods().Length.Should().BeGreaterThan(0);
         }
-        interfaces.Sum(i => i.GetMethods().Length).Should().Be(14, "decision D-54: fourteen methods");
+        interfaces.Sum(i => i.GetMethods().Length).Should().Be(16, "decision D-54: fourteen methods, plus the session's identity and the write check of T-SEC-3 (D-82, M6.4)");
     }
 }
