@@ -3,7 +3,15 @@
   <PropertyGroup>
     <Description>The OPC Foundation adapter of the real-time process (specification 3.1, decision D-07): the three adapter interfaces of Core over an OPC Foundation server, the DDHubServer object with its nine methods, and the server host helpers.</Description>
     <NoWarn>$(NoWarn);CA1031</NoWarn> <!-- the method dispatch catches every exception of a handler and answers a status, as a server must -->
+    <!-- A NuGet package (decision D-85, Appendix H.3): the repository README is the package readme. -->
+    <IsPackable>true</IsPackable>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>dwis;blackboard;rig-edition;realtime;opc-ua</PackageTags>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" Condition="Exists('../../README.md')" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../DWIS.RealTime.Core/DWIS.RealTime.Core.csproj" />

@@ -5,9 +5,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  id-token: write
 concurrency:
   group: merge-main
   cancel-in-progress: false
+env:
+  PACKAGE_VERSION: 1.0.0-edge.${{ github.run_number }}
 jobs:
   build-and-push:
     name: Build, test and push edge image
@@ -73,3 +76,29 @@ jobs:
           gh api repos/D-WIS/DWIS-Blackboard-Tests/dispatches \
             -f event_type=realtime-edge \
             -F "client_payload[image]=digiwells/dwis.blackboard.realtime:sha-${{ github.sha }}"
+
+      # Core and OpcFoundation as NuGet packages (decision D-85), pushed as the Contracts packages are: trusted publishing
+      # with the NUGET_USER secret, gated on the NUGET_PUSH variable; each package id needs its policy on nuget.org once.
+      # After the image: a refused package push (no policy yet) must not keep the edge image from Docker Hub.
+      - name: Pack the libraries
+        run: dotnet pack DWIS.Blackboard.RealTime.slnx -c Release --no-build -o artifacts/packages -p:PackageVersion="$PACKAGE_VERSION"
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error
+      - name: Authenticate to NuGet.org with trusted publishing
+        if: vars.NUGET_PUSH == 'true'
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+      - name: Push edge packages
+        if: vars.NUGET_PUSH == 'true'
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          for p in artifacts/packages/*.nupkg; do
+            dotnet nuget push "$p" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done
