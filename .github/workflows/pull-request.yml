@@ -34,6 +34,8 @@ jobs:
           path: TestResults
           if-no-files-found: ignore
           retention-days: 14
+      - name: Pack the libraries (not pushed)
+        run: dotnet pack DWIS.Blackboard.RealTime.slnx -c Release --no-build -o artifacts/packages -p:PackageVersion=0.0.0-pr.${{ github.run_number }}
 
       - name: Build the image (not pushed)
         uses: docker/build-push-action@v7

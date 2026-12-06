@@ -2,7 +2,18 @@
 
   <PropertyGroup>
     <Description>The stack-independent core of the real-time process (specification 3.1, R-MOD-2): the DDHubServer method façade, the two-phase injection over the gRPC contract, the query diff fan-out, the rebuild at start-up; the four adapter interfaces of decision D-54 with no OPC UA type.</Description>
+    <!-- A NuGet package (decision D-85, Appendix H.2 and H.3): the repository README is the package readme, and the adapter
+         contract tests travel in it as a source file (contentFiles/cs/any/AdapterContractTests.cs, build action None) that an
+         implementer compiles into their own test project against their adapter. -->
+    <IsPackable>true</IsPackable>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>dwis;blackboard;rig-edition;realtime;opc-ua</PackageTags>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" Condition="Exists('../../README.md')" />
+    <None Include="../../tests/Shared/AdapterContractTests.cs" Pack="true" PackagePath="contentFiles/cs/any/AdapterContractTests.cs" Condition="Exists('../../tests/Shared/AdapterContractTests.cs')" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Contracts only: no OPC UA assembly, by construction (T-MOD-4 checks it). -->

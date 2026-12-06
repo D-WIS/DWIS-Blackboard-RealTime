@@ -1,12 +1,14 @@
 # Image digiwells/dwis.blackboard.realtime (specification 10.1, R-ENG-2): the real-time process, an OPC UA server
 # on 48030 that talks to the semantic service over gRPC.
 # Build: docker build -t digiwells/dwis.blackboard.realtime:dev .
+# The release workflow passes the tag's version (--build-arg VERSION=1.0.0-alpha.1), so the assemblies carry it.
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG VERSION=1.0.0-dev
 WORKDIR /source
 COPY global.json Directory.Build.props Directory.Packages.props ./
 COPY src/ src/
-RUN dotnet publish src/DWIS.RealTime.Host/DWIS.RealTime.Host.csproj -c Release -o /app
+RUN dotnet publish src/DWIS.RealTime.Host/DWIS.RealTime.Host.csproj -c Release -o /app -p:Version=${VERSION}
 
 # The plain runtime image, not the ASP.NET one: the process serves OPC UA, not HTTP. It keeps ICU: the OPC
 # Foundation stack builds its resource texts with named cultures and fails to start in invariant mode.

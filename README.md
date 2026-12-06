@@ -4,7 +4,7 @@ Part of DWIS Blackboard Rig Edition (GitHub topic `dwis-blackboard-rig-edition`)
 
 **Holds:** the real-time process: `DWIS.RealTime.Core` (no OPC UA dependency), the OPC Foundation adapter, the method façade, the hub role, unit tests, the Dockerfile.
 
-**Produces:** image `digiwells/dwis.blackboard.realtime` (`sha-<commit>` and `edge` from every merge to `main`, versioned from tags; milestone 4.3).
+**Produces:** image `digiwells/dwis.blackboard.realtime` (`sha-<commit>` and `edge` from every merge to `main`; the version from a tag, `latest` for a stable one); the NuGet packages `DWIS.RealTime.Core` (with the adapter contract tests as a source file inside it, Appendix H.2) and `DWIS.RealTime.OpcFoundation` (decision D-85), `1.0.0-edge.<run>` from every merge and the released versions from tags, each release with its page, the packages and the image's SBOM attached.
 
 **Depends on:** `DWIS-Blackboard-Contracts` (the manifest and report shapes, the configuration layers, the gRPC client of the semantic service); the OPC Foundation stack (`OPCFoundation.NetStandard.Opc.Ua.Server`, the version of the old server).
 
@@ -31,7 +31,7 @@ One solution, `DWIS.Blackboard.RealTime.slnx`, .NET 10, with the split of specif
 | `src/DWIS.RealTime.Host` | the process: the five configuration layers of specification section 8 (`RealTime:SemanticAddress`, `RealTime:DeadlineSeconds`, `RealTime:EndpointUrl`, `RealTime:PkiRoot`), logging, the server, Core; the hub role's settings `RealTime:Hub:Url`, `Group`, `Site`, `Password`, `BatchMilliseconds`, off while the URL is empty; the security profile `RealTime:Profile` (`DWIS_PROFILE` as its default), the deployment certificate `RealTime:Certificate:File`, `KeyFile`, `KeyPasswordFile`, the users file `RealTime:Users:File`, and the `hash-password` command |
 | `tests/DWIS.RealTime.Core.Tests` | the test double adapter and a fake semantic service in memory, Core's behaviour against them (the injection scenarios of M4.1, the query scenarios of M4.2 with a watch stream the test drives), the no-OPC-UA check (T-MOD-4), the contract tests against the double (T-MOD-5) |
 | `tests/DWIS.RealTime.OpcFoundation.Tests` | the same contract tests against the adapter on an in-process server; a client round trip over the wire: the object found by browse name (D-57), the methods and their declarations, a call answered with a status, a variable read and written; and, only when `DWIS_SEMANTIC_ADDRESS` names a running semantic service, an inject and a delete over the wire through that service |
-| `tests/Shared/AdapterContractTests.cs` | the contract tests, one source file compiled into both test projects; a company with another stack runs them against its adapter |
+| `tests/Shared/AdapterContractTests.cs` | the contract tests, one source file compiled into both test projects; a company with another stack runs them against its adapter: the file travels in the `DWIS.RealTime.Core` package as `contentFiles/cs/any/AdapterContractTests.cs` (build action none, so it compiles into nothing by itself); with `GeneratePathProperty="true"` on the package reference, `<Compile Include="$(PkgDWIS_RealTime_Core)/contentFiles/cs/any/AdapterContractTests.cs" />` in a test project with xUnit v3 and FluentAssertions compiles it, and a class deriving from `AdapterContractTests` gives it the adapter |
 
 Shared settings live in `Directory.Build.props` (nullable, analyzers, warnings as errors, .NET 10; globalization is not invariant because the OPC Foundation stack needs named cultures) and `Directory.Packages.props` (central package versions). Tests use xUnit v3 on the Microsoft Testing Platform (opt-in in `global.json`) with FluentAssertions 7.
 
@@ -84,6 +84,17 @@ The image runs the host as the `app` user with the plain .NET runtime (not ASP.N
 Trunk-based (specification 10.2 in the design repository): branch from `main` as `feature/…`, `fix/…` or `chore/…`, open a pull request early, one approval and green CI, squash merge. Releases are git tags `vX.Y.Z[-alpha.N]` on `main`. The Blackboard API stays at version 2; Rig Edition artefacts start at 1.0.0.
 
 Work items live as issues with milestones M1 to M6 and are tracked on the organisation project [Rig Edition](https://github.com/orgs/D-WIS/projects/5).
+
+## Cutting a release
+
+A release is a tag on `main` (specification 10.2 and 10.3, decision D-81); the owner pushes it, after the Contracts release of the same version and a pull request that moves the Contracts pin in `Directory.Packages.props` to it. `.github/workflows/release.yml` does the rest: it builds and tests the tagged commit, packs `DWIS.RealTime.Core` and `DWIS.RealTime.OpcFoundation` with the tag's version and pushes them to nuget.org with trusted publishing (the same login as the `edge` packages of `merge-main.yml`), builds the image with that version and pushes it as `digiwells/dwis.blackboard.realtime:<version>` (and `latest` when the version has no prerelease part), scans it, writes its CycloneDX SBOM, and creates the GitHub release on the tag with the notes generated from the pull requests merged since the previous tag, the packages and the SBOM attached. A version with a prerelease part (`1.0.0-alpha.1`) makes a prerelease page. A tag that is not on `main` fails the workflow.
+
+```powershell
+git tag v1.0.0-alpha.1 main
+git push origin v1.0.0-alpha.1
+```
+
+The order across the repositories, one tag each, the same version: Contracts first; then Semantic and this repository; then Tests, whose release runs the suites against the tagged images; then DevKit; the Design repository last. A dry run pushes nothing and creates no release: Actions, Release, "Run workflow" with a version, or any pull request that changes `release.yml`, which runs it with `0.0.0-pr.<run>`. The packages and the SBOM of a dry run are in the run's artifacts.
 
 ## Licence
 
