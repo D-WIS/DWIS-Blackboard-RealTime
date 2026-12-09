@@ -12,7 +12,7 @@ RUN dotnet publish src/DWIS.RealTime.Host/DWIS.RealTime.Host.csproj -c Release -
 
 # The plain runtime image, not the ASP.NET one: the process serves OPC UA, not HTTP. It keeps ICU: the OPC
 # Foundation stack builds its resource texts with named cultures and fails to start in invariant mode.
-FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/runtime:11.0 AS runtime
 # The base image's Ubuntu packages brought up to date at build time, so that a fix Ubuntu published after the base
 # image was made is in: the release scan (Trivy, CRITICAL and HIGH with a fix) blocks the release otherwise, as it
 # did on 9 December 2026 with CVE-2026-136270 in glibc.
