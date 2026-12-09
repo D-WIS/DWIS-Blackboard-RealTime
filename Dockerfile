@@ -3,7 +3,7 @@
 # Build: docker build -t digiwells/dwis.blackboard.realtime:dev .
 # The release workflow passes the tag's version (--build-arg VERSION=1.0.0-alpha.1), so the assemblies carry it.
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ARG VERSION=1.0.0-dev
 WORKDIR /source
 COPY global.json Directory.Build.props Directory.Packages.props ./
