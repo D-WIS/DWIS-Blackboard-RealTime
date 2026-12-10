@@ -17,7 +17,8 @@ namespace DWIS.RealTime.OpcFoundation.Tests;
 /// it does not trust, and takes a listed user with the right password. T-SEC-5: the lab profile announces itself in
 /// the log and the server description. D-60: a deployment certificate that does not fit this host is refused with
 /// the reason in production, and a stored one is replaced in the lab. T-SEC-3 (D-82, M6.4): a user not bound to a
-/// provider in the providers file cannot write its variables.
+/// provider in the providers file cannot write its variables. D-88: a user added to the users file is accepted without a
+/// restart, and a broken file keeps the users in force.
 /// </summary>
 public sealed class SecurityProfileTests : IDisposable
 {
@@ -74,6 +75,46 @@ public sealed class SecurityProfileTests : IDisposable
         log.Lines.Should().Contain(l => l.Contains("activated for user provider-a", StringComparison.Ordinal));
         log.Lines.Should().Contain(l => l.Contains("refused for user provider-a", StringComparison.Ordinal));
         log.Lines.Should().NotContain(l => l.Contains(ServerHost.LabAnnouncement, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task D_88_a_user_added_to_the_users_file_is_accepted_without_a_restart()
+    {
+        var (client, clientConfiguration) = await MakeClientAsync("client-r");
+        using var deployment = DeploymentCertificate(_host);
+        var usersPath = Path.Combine(_folder, "users.json");
+        File.WriteAllText(usersPath, UserFile.Write([new UserEntry("provider-a", PasswordHash.Make("s3cret", 1000))]));
+        var pkiRoot = Path.Combine(_folder, "pki");
+        await TrustAsync(pkiRoot, client);
+        var endpointUrl = $"opc.tcp://localhost:{FreePort()}";
+        await using var server = await ServerHost.StartAsync(new ServerSettings { EndpointUrl = endpointUrl, PkiRoot = pkiRoot, Profile = SecurityProfile.Production, Certificate = deployment, Users = UserFile.Load(usersPath) }, null, TestContext.Current.CancellationToken);
+        // What the host wires in production: the users file reloaded into the running server when it changes.
+        using var reloader = new FileReloader(usersPath, path => server.Server.Users = UserFile.Load(path), period: TimeSpan.Zero);
+        var secure = CoreClientUtils.SelectEndpoint(clientConfiguration, endpointUrl, useSecurity: true);
+        var configured = new ConfiguredEndpoint(null, secure, EndpointConfiguration.Create(clientConfiguration));
+
+        var before = () => Session.Create(clientConfiguration, configured, false, "b", 60_000, new UserIdentity("provider-b", Encoding.UTF8.GetBytes("pa55")), null, TestContext.Current.CancellationToken);
+        (await before.Should().ThrowAsync<ServiceResultException>("provider-b is not in the file yet")).Which.StatusCode.Should().Be(StatusCodes.BadUserAccessDenied);
+
+        // The operator adds provider-b (hash-password --file does this); the next look at the file takes it.
+        File.WriteAllText(usersPath, UserFile.Write([new UserEntry("provider-a", PasswordHash.Make("s3cret", 1000)), new UserEntry("provider-b", PasswordHash.Make("pa55", 1000))]));
+        File.SetLastWriteTimeUtc(usersPath, File.GetLastWriteTimeUtc(usersPath).AddSeconds(1));
+        reloader.Check();
+        reloader.Reloads.Should().Be(1);
+        using (var session = await Session.Create(clientConfiguration, configured, false, "b", 60_000, new UserIdentity("provider-b", Encoding.UTF8.GetBytes("pa55")), null, TestContext.Current.CancellationToken))
+        {
+            session.Connected.Should().BeTrue("the new user is accepted, no restart");
+            await session.CloseAsync(TestContext.Current.CancellationToken);
+        }
+
+        // A broken file keeps the users in force.
+        File.WriteAllText(usersPath, "{ not a users file");
+        File.SetLastWriteTimeUtc(usersPath, File.GetLastWriteTimeUtc(usersPath).AddSeconds(2));
+        reloader.Check();
+        reloader.Reloads.Should().Be(1);
+        using var still = await Session.Create(clientConfiguration, configured, false, "b", 60_000, new UserIdentity("provider-b", Encoding.UTF8.GetBytes("pa55")), null, TestContext.Current.CancellationToken);
+        still.Connected.Should().BeTrue("the old file stays in force");
+        await still.CloseAsync(TestContext.Current.CancellationToken);
     }
 
     [Fact]

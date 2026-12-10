@@ -23,7 +23,8 @@ public sealed class HostSettings
 /// Starts the OPC UA server with the security profile, then Core over its adapter and the gRPC client of the semantic
 /// service; stops both in the reverse order. The production profile loads the deployment certificate and the users
 /// file first and refuses to start, with the reason, when either is missing or the certificate does not fit this host
-/// (specification section 7, decisions D-60, D-66, D-67); it reads the providers file too (T-SEC-3, D-82).
+/// (specification section 7, decisions D-60, D-66, D-67); it reads the providers file too (T-SEC-3, D-82). Both files are
+/// reloaded while the process runs when they change (D-88): a bad new file is logged and the old one kept.
 /// </summary>
 public sealed class RealTimeService : IHostedService, IAsyncDisposable
 {
@@ -34,6 +35,8 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
     private GrpcSemanticService? _semantic;
     private RealTimeCore? _core;
     private X509Certificate2? _certificate;
+    private FileReloader? _usersReloader;
+    private FileReloader? _providersReloader;
     private const string CertificateSection = RealTimeOptions.Section + ":Certificate";
     private const string ProvidersSection = RealTimeOptions.Section + ":Providers";
 
@@ -80,11 +83,20 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
         adapter.ValueEvents = _core.Hub is null ? null : _core;
         adapter.WriteAuthorizer = _core;
         await _core.StartAsync(cancellationToken).ConfigureAwait(false);
+        if (profile == SecurityProfile.Production)
+        {
+            var server = _server.Server;
+            var core = _core;
+            var log = _loggers.CreateLogger<FileReloader>();
+            _usersReloader = new FileReloader(_options.Users.File, path => server.Users = UserFile.Load(path), logger: log);
+            _providersReloader = new FileReloader(_options.Providers.File, path => core.Bindings = ProviderBindings.Load(path, ProvidersSection), logger: log);
+        }
     }
 
     /// <inheritdoc />
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        StopReloaders();
         if (_core is not null)
         {
             await _core.StopAsync(cancellationToken).ConfigureAwait(false);
@@ -99,6 +111,7 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        StopReloaders();
         if (_core is not null)
         {
             await _core.DisposeAsync().ConfigureAwait(false);
@@ -113,5 +126,13 @@ public sealed class RealTimeService : IHostedService, IAsyncDisposable
         }
         _certificate?.Dispose();
         _certificate = null;
+    }
+
+    private void StopReloaders()
+    {
+        _usersReloader?.Dispose();
+        _usersReloader = null;
+        _providersReloader?.Dispose();
+        _providersReloader = null;
     }
 }

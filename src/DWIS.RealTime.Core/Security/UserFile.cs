@@ -6,7 +6,7 @@ namespace DWIS.RealTime.Core.Security;
 /// <summary>The settings of the users file (the <c>RealTime:Users</c> section; decision D-67).</summary>
 public sealed class UsersOptions
 {
-    /// <summary>The JSON file of users; the production profile reads it at start-up, the lab profile ignores it.</summary>
+    /// <summary>The JSON file of users; the production profile reads it at start-up and again whenever it changes (D-88), the lab profile ignores it.</summary>
     public string File { get; set; } = "/config/users.json";
 }
 
@@ -17,7 +17,7 @@ public sealed record UserEntry(
 
 /// <summary>
 /// The users the production profile accepts with a user name and a password (decision D-67): a JSON file
-/// <c>{ "users": [ { "name": "…", "hash": "pbkdf2-sha256$…" } ] }</c>, read once at start-up. The file is refused with
+/// <c>{ "users": [ { "name": "…", "hash": "pbkdf2-sha256$…" } ] }</c>, read at start-up and reloaded when it changes (D-88). The file is refused with
 /// the reason when it is missing, unreadable, or holds an entry without a name or with a hash that cannot be read.
 /// </summary>
 public sealed class UserFile
