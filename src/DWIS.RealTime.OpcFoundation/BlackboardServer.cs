@@ -22,7 +22,6 @@ public sealed partial class BlackboardServer : StandardServer
     private readonly ILoggerFactory? _loggers;
     private readonly ILogger _logger;
     private readonly SecurityProfile _profile;
-    private readonly UserFile? _users;
     private CertificateValidator? _userCertificates;
 
     /// <summary>Creates the server for an endpoint URL (what the node manager reports in every address) and a profile.</summary>
@@ -32,8 +31,11 @@ public sealed partial class BlackboardServer : StandardServer
         _loggers = loggers;
         _logger = loggers?.CreateLogger<BlackboardServer>() ?? NullLogger<BlackboardServer>.Instance;
         _profile = profile;
-        _users = users;
+        Users = users;
     }
+
+    /// <summary>The users file in force (production): set at the start, replaced whole when the file changes (decision D-88).</summary>
+    public UserFile? Users { get; set; }
 
     /// <summary>The node manager, the adapter: set once the server starts.</summary>
     public BlackboardNodeManager? NodeManager { get; private set; }
@@ -74,7 +76,7 @@ public sealed partial class BlackboardServer : StandardServer
         {
             case UserNameIdentityToken token:
                 var password = token.DecryptedPassword is null ? null : Encoding.UTF8.GetString(token.DecryptedPassword);
-                if (_users is not null && _users.Accepts(token.UserName, password))
+                if (Users is { } users && users.Accepts(token.UserName, password))
                 {
                     args.Identity = new UserIdentity(token);
                     Log.UserAccepted(_logger, session.Id, token.UserName, "user name");

@@ -37,7 +37,7 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
     public RealTimeCore(IAddressSpace addressSpace, IMethodHost methods, IQueryNodes queryNodes, ISemanticService? semantic = null, RealTimeOptions? options = null, ILoggerFactory? loggers = null, IReplicationCodec? codec = null, IHubConnection? hub = null, ProviderBindings? bindings = null)
     {
         _addressSpace = addressSpace;
-        Bindings = bindings ?? ProviderBindings.Empty;
+        _bindings = bindings ?? ProviderBindings.Empty;
         _methods = methods;
         _semantic = semantic ?? new UnavailableSemanticService();
         _options = options ?? new RealTimeOptions();
@@ -55,8 +55,10 @@ public sealed partial class RealTimeCore : ISessionEvents, IValueEvents, IAsyncD
     /// <summary>The settings in force.</summary>
     public RealTimeOptions Options => _options;
 
-    /// <summary>The providers file in force (T-SEC-3, D-82): empty when none was given, which in production lets nobody write and in the lab everybody.</summary>
-    public ProviderBindings Bindings { get; }
+    /// <summary>The providers file in force (T-SEC-3, D-82): empty when none was given, which in production lets nobody write and in the lab everybody. Replaced whole when the file changes (D-88).</summary>
+    public ProviderBindings Bindings { get => _bindings; set => _bindings = value ?? throw new ArgumentNullException(nameof(value)); }
+
+    private ProviderBindings _bindings;
 
     /// <summary>The manifests live in the service with the nodes this process created for them.</summary>
     public LiveManifests Live { get; }
