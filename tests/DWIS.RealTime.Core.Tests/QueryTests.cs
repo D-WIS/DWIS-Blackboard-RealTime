@@ -229,4 +229,82 @@ public sealed class QueryTests : IAsyncDisposable
         QueryJson.Item("42").Should().Be(new QueryJson.NodeIdentifierShape("", "42"));
         QueryJson.Item("http://d-wis.org/Acme/").Should().Be(new QueryJson.NodeIdentifierShape("", "http://ddhub.no/Acme/"), "a trailing slash leaves no id");
     }
+
+    [Fact]
+    public async Task A_change_of_order_of_an_ordered_query_reaches_the_session_as_the_full_order_and_the_field_is_left_out_otherwise()
+    {
+        // Decision D-92 (the old server's pull request 12): the diff JSON carries Ordered only when the order moved.
+        const string ordered = Spp + " ORDER BY ?s";
+        const string spp = "http://d-wis.org/Acme/Variables/Acme.SPP";
+        const string spp2 = "http://d-wis.org/Acme/Variables/Acme.SPP2";
+        _semantic.Answers[ordered] = (["s"], [RowOf(spp), RowOf(spp2)]);
+        await StartAsync();
+
+        var result = _double.Call(DDHubMethods.RegisterQuery, A, ordered);
+
+        result.Status.Should().Be(MethodStatus.Good);
+        using (var snapshot = JsonDocument.Parse((string)result.Outputs[0]!))
+        {
+            snapshot.RootElement.EnumerateObject().Select(p => p.Name).Should().Equal(["QueryID", "QueryResultID", "Added", "Removed"], "the snapshot has the bytes of before (R-BC-1)");
+            snapshot.RootElement.GetProperty("Added").EnumerateArray().Select(r => r.GetProperty("Items")[0].GetProperty("ID").GetString()).Should().Equal("Acme.SPP", "Acme.SPP2");
+        }
+        _core.Queries.Registry.All.Single().Ordered.Should().BeTrue("the service said the query has an ORDER BY");
+
+        _semantic.Push(_semantic.IdOf(ordered), [], [], [RowOf(spp2), RowOf(spp)]);
+
+        await Eventually(() => _double.QueryNodes[(1, A)] is not null, "the change of order reaches the session");
+        using (var document = JsonDocument.Parse(_double.QueryNodes[(1, A)]!))
+        {
+            var root = document.RootElement;
+            root.EnumerateObject().Select(p => p.Name).Should().Equal("QueryID", "QueryResultID", "Added", "Removed", "Ordered");
+            root.GetProperty("Added").GetArrayLength().Should().Be(0);
+            root.GetProperty("Removed").GetArrayLength().Should().Be(0);
+            root.GetProperty("Ordered").EnumerateArray().Select(r => r.GetProperty("Items")[0].GetProperty("ID").GetString()).Should().Equal("Acme.SPP2", "Acme.SPP");
+            root.GetProperty("Ordered")[0].GetProperty("Items")[0].GetProperty("NameSpace").GetString().Should().Be("http://ddhub.no/Acme/Variables/");
+        }
+        _core.Queries.Registry.All.Single().Rows.Select(r => r.Values[0]).Should().Equal([spp2, spp], "the rows follow the full order");
+
+        // A plain diff after it: the field is left out again.
+        _double.QueryNodes[(1, A)] = null;
+        _semantic.Push(_semantic.IdOf(ordered), [RowOf("http://d-wis.org/Acme/Variables/Acme.SPP3")], []);
+        await Eventually(() => _double.QueryNodes[(1, A)] is not null, "the plain diff reaches the session");
+        using (var document = JsonDocument.Parse(_double.QueryNodes[(1, A)]!))
+        {
+            document.RootElement.EnumerateObject().Select(p => p.Name).Should().Equal("QueryID", "QueryResultID", "Added", "Removed");
+        }
+        _core.Queries.Registry.All.Single().Rows.Select(r => r.Values[0]).Should().Equal(spp2, spp, "http://d-wis.org/Acme/Variables/Acme.SPP3");
+    }
+
+    [Fact]
+    public async Task When_the_stream_ends_an_order_that_moved_meanwhile_is_one_diff_with_the_full_order()
+    {
+        const string ordered = Spp + " ORDER BY ?s";
+        const string spp = "http://d-wis.org/Acme/Variables/Acme.SPP";
+        const string spp2 = "http://d-wis.org/Acme/Variables/Acme.SPP2";
+        _semantic.Answers[ordered] = (["s"], [RowOf(spp), RowOf(spp2)]);
+        await StartAsync();
+        _double.Call(DDHubMethods.RegisterQuery, A, ordered);
+        await Eventually(() => _core.Queries.StreamsOpened == 1, "the stream is open");
+        _semantic.Answers[ordered] = (["s"], [RowOf(spp2), RowOf(spp)]);
+
+        _semantic.Restart();
+
+        await Eventually(() => _core.Queries.StreamsOpened == 2, "the loop opens a new stream after the retry delay");
+        await Eventually(() => _double.QueryNodes[(1, A)] is not null, "the order that moved while the stream was down arrives as one diff");
+        using var document = JsonDocument.Parse(_double.QueryNodes[(1, A)]!);
+        document.RootElement.GetProperty("Added").GetArrayLength().Should().Be(0);
+        document.RootElement.GetProperty("Removed").GetArrayLength().Should().Be(0);
+        document.RootElement.GetProperty("Ordered").EnumerateArray().Select(r => r.GetProperty("Items")[0].GetProperty("ID").GetString()).Should().Equal("Acme.SPP2", "Acme.SPP");
+        _core.Queries.Registry.All.Single().Rows.Select(r => r.Values[0]).Should().Equal(spp2, spp);
+    }
+
+    [Fact]
+    public void The_full_order_is_sent_only_when_the_added_and_removed_rows_alone_would_not_give_it()
+    {
+        Row[] Rows(params string[] ids) => ids.Select(id => RowOf(id)).ToArray();
+        QueryRegistry.FullOrder(Rows("one", "two", "three"), Rows("three", "one", "two"), []).Should().NotBeNull("the order moved");
+        QueryRegistry.FullOrder(Rows("one", "two"), Rows("zero", "one", "two"), Rows("zero")).Should().NotBeNull("the new row does not come last");
+        QueryRegistry.FullOrder(Rows("one", "two", "three"), Rows("one", "three", "four"), Rows("four")).Should().BeNull("remove two, add four at the end: the right order already");
+        QueryRegistry.FullOrder(Rows("one"), Rows("one"), []).Should().BeNull();
+    }
 }
