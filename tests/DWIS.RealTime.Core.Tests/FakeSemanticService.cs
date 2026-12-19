@@ -200,7 +200,8 @@ public sealed class FakeSemanticService : ISemanticService
         }
         _owners[id].Add(owner);
         var (variables, rows) = AnswerOf(sparql);
-        var snapshot = new QuerySnapshot { QueryId = id };
+        // The service parses the query for its ORDER BY (D-92); the fake looks for the words.
+        var snapshot = new QuerySnapshot { QueryId = id, Ordered = sparql.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase) };
         snapshot.Variables.AddRange(variables);
         snapshot.Rows.AddRange(rows);
         return Task.FromResult(snapshot);
@@ -261,12 +262,13 @@ public sealed class FakeSemanticService : ISemanticService
         }
     }
 
-    /// <summary>Pushes a diff of a query (by its service id) into the stream.</summary>
-    public void Push(int queryId, IEnumerable<Row> added, IEnumerable<Row> removed)
+    /// <summary>Pushes a diff of a query (by its service id) into the stream; <paramref name="ordered"/> is the full order of an ORDER BY query whose order moved (D-92).</summary>
+    public void Push(int queryId, IEnumerable<Row> added, IEnumerable<Row> removed, IEnumerable<Row>? ordered = null)
     {
         var diff = new QueryDiff { QueryId = queryId };
         diff.Added.AddRange(added);
         diff.Removed.AddRange(removed);
+        diff.Ordered.AddRange(ordered ?? []);
         _stream.Writer.TryWrite(diff);
     }
 

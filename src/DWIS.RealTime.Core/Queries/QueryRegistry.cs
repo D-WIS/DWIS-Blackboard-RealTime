@@ -17,22 +17,22 @@ public sealed class QueryRegistry
     private readonly Lock _gate = new();
     private int _nextLocal;
 
-    /// <summary>A registered query.</summary>
-    public sealed record Entry(int LocalId, int ServiceId, string Text, IReadOnlyList<string> Variables, IReadOnlyList<Row> Rows, IReadOnlySet<SessionId> Sessions);
+    /// <summary>A registered query; <paramref name="Ordered"/> when it has an ORDER BY, so that its rows keep the order of its answer (decision D-92).</summary>
+    public sealed record Entry(int LocalId, int ServiceId, string Text, IReadOnlyList<string> Variables, IReadOnlyList<Row> Rows, IReadOnlySet<SessionId> Sessions, bool Ordered = false);
 
     /// <summary>Records a session's hold on a query (new, or already held by others); returns the entry and whether the query is new here.</summary>
-    public (Entry Entry, bool IsNew) Add(string text, int serviceId, IEnumerable<string> variables, IEnumerable<Row> rows, SessionId session)
+    public (Entry Entry, bool IsNew) Add(string text, int serviceId, IEnumerable<string> variables, IEnumerable<Row> rows, SessionId session, bool ordered = false)
     {
         lock (_gate)
         {
             if (_byText.TryGetValue(text, out var localId) && _byLocal.TryGetValue(localId, out var existing))
             {
                 var sessions = new HashSet<SessionId>(existing.Sessions) { session };
-                var updated = existing with { ServiceId = serviceId, Variables = [.. variables], Rows = [.. rows], Sessions = sessions };
+                var updated = existing with { ServiceId = serviceId, Variables = [.. variables], Rows = [.. rows], Sessions = sessions, Ordered = ordered };
                 Put(updated);
                 return (updated, false);
             }
-            var entry = new Entry(++_nextLocal, serviceId, text, [.. variables], [.. rows], new HashSet<SessionId> { session });
+            var entry = new Entry(++_nextLocal, serviceId, text, [.. variables], [.. rows], new HashSet<SessionId> { session }, ordered);
             Put(entry);
             return (entry, true);
         }
@@ -81,8 +81,12 @@ public sealed class QueryRegistry
         return (entry, false);
     }
 
-    /// <summary>Applies a diff from the stream to the query's rows; returns the entry after it, or null for a query not held here.</summary>
-    public Entry? Apply(int serviceId, IEnumerable<Row> added, IEnumerable<Row> removed)
+    /// <summary>
+    /// Applies a diff from the stream to the query's rows: the whole list is replaced when the diff carries the full
+    /// order (<paramref name="ordered"/> not empty, decision D-92), otherwise the removed rows go and the added rows come
+    /// at the end. Returns the entry after it, or null for a query not held here.
+    /// </summary>
+    public Entry? Apply(int serviceId, IEnumerable<Row> added, IEnumerable<Row> removed, IReadOnlyCollection<Row>? ordered = null)
     {
         lock (_gate)
         {
@@ -90,7 +94,7 @@ public sealed class QueryRegistry
             {
                 return null;
             }
-            var rows = entry.Rows.Where(r => !removed.Any(x => Same(x, r))).Concat(added).ToList();
+            var rows = ordered is { Count: > 0 } ? ordered.ToList() : entry.Rows.Where(r => !removed.Any(x => Same(x, r))).Concat(added).ToList();
             var updated = entry with { Rows = rows };
             Put(updated);
             return updated;
@@ -98,7 +102,7 @@ public sealed class QueryRegistry
     }
 
     /// <summary>After the service was registered again: the new service id and rows; returns the entry before the change (for the diff) and after.</summary>
-    public (Entry Before, Entry After)? Rebind(int localId, int serviceId, IEnumerable<string> variables, IEnumerable<Row> rows)
+    public (Entry Before, Entry After)? Rebind(int localId, int serviceId, IEnumerable<string> variables, IEnumerable<Row> rows, bool ordered = false)
     {
         lock (_gate)
         {
@@ -107,7 +111,7 @@ public sealed class QueryRegistry
                 return null;
             }
             _byService.Remove(before.ServiceId);
-            var after = before with { ServiceId = serviceId, Variables = [.. variables], Rows = [.. rows] };
+            var after = before with { ServiceId = serviceId, Variables = [.. variables], Rows = [.. rows], Ordered = ordered };
             Put(after);
             return (before, after);
         }
@@ -141,6 +145,17 @@ public sealed class QueryRegistry
     /// <summary>Two rows are the same when their values are, in order.</summary>
     public static bool Same(Row a, Row b) => a.Values.Count == b.Values.Count && a.Values.Zip(b.Values).All(p => p.First == p.Second);
 
-    /// <summary>The rows in <paramref name="after"/> that are not in <paramref name="before"/>.</summary>
+    /// <summary>The rows in <paramref name="after"/> that are not in <paramref name="before"/>, in the order of <paramref name="after"/>.</summary>
     public static IReadOnlyList<Row> Except(IEnumerable<Row> after, IReadOnlyList<Row> before) => after.Where(r => !before.Any(b => Same(b, r))).ToList();
+
+    /// <summary>
+    /// The full order to send with a diff of an ordered query (decision D-92), as the service computes it: all the rows
+    /// of <paramref name="after"/> when a client that takes the removed rows out of <paramref name="before"/> and puts
+    /// <paramref name="added"/> at the end would not hold them in that order; null when it would.
+    /// </summary>
+    public static IReadOnlyList<Row>? FullOrder(IReadOnlyList<Row> before, IReadOnlyList<Row> after, IReadOnlyList<Row> added)
+    {
+        var simple = before.Where(r => after.Any(a => Same(a, r))).Concat(added).ToList();
+        return simple.Count == after.Count && simple.Zip(after).All(p => Same(p.First, p.Second)) ? null : after;
+    }
 }

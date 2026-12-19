@@ -9,8 +9,9 @@ namespace DWIS.RealTime.Core.Queries;
 /// The query JSON of the old API (DWIS.API.DTO 2.x), written as Newtonsoft wrote it on the old server: the
 /// <c>QueryResult</c> (<c>VariablesHeader</c>, <c>Results</c> of rows of <c>Items</c>, with the <c>Count</c> and
 /// <c>IsReadOnly</c> properties the old classes expose), the <c>QueryResultsDiff</c> (<c>QueryID</c>,
-/// <c>QueryResultID</c>, <c>Added</c>, <c>Removed</c>) and the <c>ResourceFile</c> (<c>DDHubIndividuals</c>,
-/// <c>DDHubSentences</c>). Every IRI is rewritten to <c>http://ddhub.no/</c> on the way out (specification 3.6) and
+/// <c>QueryResultID</c>, <c>Added</c>, <c>Removed</c>, and <c>Ordered</c> only when a query with an ORDER BY changed
+/// its order, as the old server's pull request 12 writes it, decision D-92) and the <c>ResourceFile</c>
+/// (<c>DDHubIndividuals</c>, <c>DDHubSentences</c>). Every IRI is rewritten to <c>http://ddhub.no/</c> on the way out (specification 3.6) and
 /// split at its last <c>/</c> into a (namespace, id) pair, as the old server did; a resource with no OPC UA node is
 /// the plain pair, nothing more (decision D-31).
 /// </summary>
@@ -27,10 +28,14 @@ public static class QueryJson
         return JsonSerializer.Serialize(result, Options);
     }
 
-    /// <summary>The <c>QueryResultsDiff</c> JSON: the query's id text, the diff variable's id text, the rows added and removed.</summary>
-    public static string Diff(string queryId, string queryResultId, IEnumerable<Row> added, IEnumerable<Row> removed)
+    /// <summary>
+    /// The <c>QueryResultsDiff</c> JSON: the query's id text, the diff variable's id text, the rows added and removed,
+    /// and, when <paramref name="ordered"/> is given, all the rows in their order as <c>Ordered</c> (a query with an
+    /// ORDER BY whose order moved, decision D-92); without it the text has the same bytes as before (R-BC-1).
+    /// </summary>
+    public static string Diff(string queryId, string queryResultId, IEnumerable<Row> added, IEnumerable<Row> removed, IEnumerable<Row>? ordered = null)
     {
-        var diff = new DiffShape { QueryID = queryId, QueryResultID = queryResultId, Added = added.Select(RowOf).ToList(), Removed = removed.Select(RowOf).ToList() };
+        var diff = new DiffShape { QueryID = queryId, QueryResultID = queryResultId, Added = added.Select(RowOf).ToList(), Removed = removed.Select(RowOf).ToList(), Ordered = ordered?.Select(RowOf).ToList() };
         return JsonSerializer.Serialize(diff, Options);
     }
 
@@ -87,6 +92,10 @@ public static class QueryJson
         public string QueryResultID { get; set; } = "";
         public List<RowShape> Added { get; set; } = [];
         public List<RowShape> Removed { get; set; } = [];
+
+        // Left out when null, as the old server's Newtonsoft attribute leaves it out: an older client sees no difference.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<RowShape>? Ordered { get; set; }
     }
 
     private sealed record IndividualShape(NodeIdentifierShape NodeIdentifier, string TypeDictionaryURI);

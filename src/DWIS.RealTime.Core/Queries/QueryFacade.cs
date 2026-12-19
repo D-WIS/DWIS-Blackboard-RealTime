@@ -86,7 +86,7 @@ public sealed partial class QueryFacade
             return (e.Status, null, null);
         }
 
-        var (entry, isNew) = Registry.Add(sparql, snapshot.QueryId, snapshot.Variables, snapshot.Rows, session);
+        var (entry, isNew) = Registry.Add(sparql, snapshot.QueryId, snapshot.Variables, snapshot.Rows, session, snapshot.Ordered);
         var address = _nodes.CreateQueryNodes(entry.LocalId, session);
         lock (_gate)
         {
@@ -195,16 +195,18 @@ public sealed partial class QueryFacade
 
     private void Deliver(QueryDiff diff)
     {
-        var entry = Registry.Apply(diff.QueryId, diff.Added, diff.Removed);
+        var entry = Registry.Apply(diff.QueryId, diff.Added, diff.Removed, diff.Ordered);
         if (entry is null)
         {
             return;
         }
+        // The full order (an ORDER BY query whose order moved, D-92) goes to the client as the old server sent it.
+        var ordered = diff.Ordered.Count > 0 ? diff.Ordered : null;
         foreach (var session in entry.Sessions)
         {
-            WriteDiff(entry.LocalId, session, diff.Added, diff.Removed);
+            WriteDiff(entry.LocalId, session, diff.Added, diff.Removed, ordered);
         }
-        Log.Delivered(_logger, entry.LocalId, diff.QueryId, diff.Added.Count, diff.Removed.Count, entry.Sessions.Count);
+        Log.Delivered(_logger, entry.LocalId, diff.QueryId, diff.Added.Count, diff.Removed.Count, diff.Ordered.Count, entry.Sessions.Count);
     }
 
     private async Task ReregisterAllAsync(CancellationToken cancellationToken)
@@ -228,27 +230,29 @@ public sealed partial class QueryFacade
             {
                 continue;
             }
-            var rebound = Registry.Rebind(entry.LocalId, snapshot.QueryId, snapshot.Variables, snapshot.Rows);
+            var rebound = Registry.Rebind(entry.LocalId, snapshot.QueryId, snapshot.Variables, snapshot.Rows, snapshot.Ordered);
             if (rebound is not { } pair)
             {
                 continue;
             }
             var added = QueryRegistry.Except(pair.After.Rows, pair.Before.Rows);
             var removed = QueryRegistry.Except(pair.Before.Rows, pair.After.Rows);
-            if (added.Count > 0 || removed.Count > 0)
+            // An ORDER BY query whose order moved while the stream was down gets the full order too (D-92).
+            var ordered = pair.After.Ordered ? QueryRegistry.FullOrder(pair.Before.Rows, pair.After.Rows, added) : null;
+            if (added.Count > 0 || removed.Count > 0 || ordered is not null)
             {
                 foreach (var session in pair.After.Sessions)
                 {
-                    WriteDiff(entry.LocalId, session, added, removed);
+                    WriteDiff(entry.LocalId, session, added, removed, ordered);
                 }
             }
             Log.Reregistered(_logger, entry.LocalId, snapshot.QueryId, added.Count, removed.Count);
         }
     }
 
-    private void WriteDiff(int localId, SessionId session, IEnumerable<Row> added, IEnumerable<Row> removed)
+    private void WriteDiff(int localId, SessionId session, IEnumerable<Row> added, IEnumerable<Row> removed, IEnumerable<Row>? ordered)
     {
-        var json = QueryJson.Diff(Naming.QueryClientNodeId(localId, session), Naming.QueryDiffNodeId(localId, session), added, removed);
+        var json = QueryJson.Diff(Naming.QueryClientNodeId(localId, session), Naming.QueryDiffNodeId(localId, session), added, removed, ordered);
         _nodes.WriteDiff(localId, session, json);
     }
 
@@ -287,8 +291,8 @@ public sealed partial class QueryFacade
         [LoggerMessage(Level = LogLevel.Warning, Message = "Watch stream ended: {Reason}; registering again after the retry delay")]
         public static partial void StreamEnded(ILogger logger, string reason);
 
-        [LoggerMessage(Level = LogLevel.Debug, Message = "Diff of query {LocalId} (service id {ServiceId}): +{Added} -{Removed} to {SessionCount} sessions")]
-        public static partial void Delivered(ILogger logger, int localId, int serviceId, int added, int removed, int sessionCount);
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Diff of query {LocalId} (service id {ServiceId}): +{Added} -{Removed}, full order of {Ordered} rows, to {SessionCount} sessions")]
+        public static partial void Delivered(ILogger logger, int localId, int serviceId, int added, int removed, int ordered, int sessionCount);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Query {LocalId} registered again as service id {ServiceId}: +{Added} -{Removed} since the stream ended")]
         public static partial void Reregistered(ILogger logger, int localId, int serviceId, int added, int removed);
